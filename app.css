@@ -402,3 +402,200 @@ html{scrollbar-gutter:stable}
 }
 @media(max-width:1000px){.mapViews button{padding:7px;font-size:12px}.mapNav{gap:8px}.mapViews svg{display:none}.goHome,.openSide{font-size:12px}.mapViewport{margin:0 6px}.routeNotes section{padding:14px}.mapIndex{display:none}.routeKey{font-size:11px;gap:7px}}
 @media(max-width:740px){.flowing main{padding:0 10px 22px}.flowing header{padding:0 11px;gap:8px}.mapViews{width:100%}.mapViews button{flex:1;justify-content:center}.mapNav{padding:10px 0}.goHome,.openSide{display:none}.routeNotes{display:block}.routeNotes section{margin-bottom:10px}.pathPlayer{gap:10px;flex-wrap:wrap;padding:10px 13px;justify-content:space-between}.pathSeek{flex:1 0 100%;order:3}.trip{margin-bottom:10px}.turnStop{min-width:200px;padding:6px 9px}.turnStop b{font-size:12px}.chartHeader{padding:12px 14px;flex-wrap:wrap;gap:5px}.chartHeader .mapName{min-width:180px}.atlasButtons button{height:27px;min-width:25px}.mapMeta{font-size:10px}.mapStatus{display:none}.routeKey{justify-content:start;padding:9px 14px;font-size:10px}.deskTitle .chartHeader{padding-bottom:12px}.chartHeader .mapName{width:100%}.chartHeader .atlasButtons{width:100%;flex-wrap:wrap;margin-top:5px}.atlasButtons .pinTurn{margin-left:auto;font-size:11px;padding-inline:6px}.mapName .mapStatus{display:inline-flex}.mapName{gap:8px}.mapViewport{max-height:58vh}.pathCaption{font-size:11px}}
+/* Live context. The turn strip selects a request, the thread list selects a separate window. */
+.ctxLayout{display:grid;grid-template-columns:244px minmax(0,1fr);gap:16px;align-items:start}
+.ctxLayout .panel{margin:0;overflow:visible}
+.ctxLayout small,.ctxLayout time{font-size:11px;color:var(--hint);font-weight:400}
+.ctxLayout h2{font-size:16px}.ctxLayout h3{font-size:14px}
+.ctxLayout h2 small,.ctxLayout h3 small{margin-left:4px;font-variant-numeric:tabular-nums}
+.ctxSectionHead,.ctxPerson,.ctxLevel,.ctxKpis,.ctxGauge,.ctxMessageMeta,.ctxPicks,.ctxTabs,.ctxPair,.ctxClause{display:flex;align-items:center}
+.ctxContent,.ctxOverview,.ctxEventInfo,.ctxResults,.ctxOriginals{min-width:0}
+.ctxContent{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
+.ctxSectionHead{gap:10px;min-width:0}
+.ctxSectionHead .muted,.ctxTime,.ctxPicks{margin-left:auto}
+.ctxTime{color:var(--hint);font-size:12px}
+.ctxName{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ctxRoster{position:sticky;top:calc(var(--head) + 14px)}
+.ctxRoster .ctxSectionHead{padding:15px;border-bottom:1px solid var(--line)}
+.ctxPeople,.ctxEventList,.ctxCompareScroll,.ctxMessages{overflow:auto;scrollbar-width:thin;scrollbar-color:#375675 transparent}
+.ctxPeople{max-height:min(760px,calc(100vh - var(--head) - 105px));padding:7px;display:grid;gap:5px}
+.ctxAgent{width:100%;min-width:0;border:1px solid transparent;border-radius:10px;padding:11px 10px;text-align:left;display:block}
+.ctxAgent:hover{background:#132942}
+.ctxAgent[aria-pressed=true]{background:linear-gradient(115deg,#12373e,#12283c);border-color:#308f87}
+.ctxPerson{gap:9px;min-width:0}
+.ctxPerson .ava{width:32px;height:32px;flex:none;border-radius:10px}
+.ctxPerson>span:nth-child(2){min-width:0;flex:1}
+.ctxPerson b{font-size:13px}.ctxPerson i{margin-right:5px}
+.ctxLevel{gap:8px;margin-top:8px}
+.ctxLevel .track{height:4px;flex:1;margin:0}
+.ctxLevel strong{font-size:12px;color:var(--level);font-variant-numeric:tabular-nums}
+.ctxLevel .track i{background:var(--level)}
+.ctxOverview{background:linear-gradient(117deg,#102938 0%,#0d1c30 34%,#0c1b2e)}
+.ctxOverview>.ctxSectionHead{padding:15px 21px 0}
+.ctxKpis{padding:16px 22px 18px;gap:20px}
+.ctxMetric{flex:1;min-width:0}
+.ctxMetric>span{display:block;color:var(--ink2);font-size:12px}
+.ctxMetric>strong{display:block;line-height:1.25;font-size:clamp(21px,2.1vw,31px);font-weight:620;letter-spacing:-.6px;font-variant-numeric:tabular-nums}
+.ctxMetric em{font:400 12px "Microsoft YaHei UI",sans-serif;color:var(--hint)}
+.ctxGauge{flex:1.2;gap:12px}
+.ctxGauge svg{width:52px;height:52px;transform:rotate(-90deg);flex:none}
+.ctxGauge circle{stroke:#254357;fill:none;stroke-width:4}
+.ctxGauge circle+circle{stroke:var(--level);stroke-linecap:round}
+.ctxGauge strong{color:var(--level)}
+.ctxKpis>.ctxMetric{border-left:1px solid #2a3c51;padding-left:clamp(12px,2.4vw,40px)}
+.ctxPlot{padding:14px 21px 0;border-top:1px solid var(--line)}
+.ctxNote{font-size:12px;color:var(--hint);line-height:1.65}
+.ctxOverview>.ctxNote{padding:6px 21px 13px;font-size:11px}
+.ctxBlank{padding:31px 20px;font-size:13px;line-height:1.8;color:var(--hint);text-align:center}
+.ctxTabs{padding:0 16px;gap:22px;border-bottom:1px solid var(--line);overflow:auto;scrollbar-width:none}
+.ctxTabs button{color:var(--hint);font-weight:600;padding:14px 3px 12px;white-space:nowrap;border-bottom:2px solid transparent;border-radius:0}
+.ctxTabs button[aria-pressed=true]{border-bottom-color:var(--mint);color:var(--mint)}
+.ctxTabs button:hover,.ctxTabs button[aria-pressed=true] small{color:var(--mint)}
+.ctxTabs small{margin-left:6px}
+.ctxEvents{display:grid;grid-template-columns:186px minmax(0,1fr);align-items:start}
+.ctxEventList{display:grid;gap:8px;max-height:480px;padding:14px 11px}
+.ctxStamp{display:grid;gap:4px;border:1px solid var(--line);padding:12px;text-align:left;background:#102238}
+.ctxStamp span{display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:600}
+.ctxStamp b{font:500 12px/1.5 "Segoe UI",sans-serif;color:var(--ink2);font-variant-numeric:tabular-nums}
+.ctxStamp[aria-pressed=true],.ctxStamp:hover{border-color:#a27c51;background:#302b2b;color:#ffc48e}
+.ctxEventInfo,.ctxResults{border-left:1px solid var(--line)}
+.ctxPair{gap:18px;border-bottom:1px solid var(--line);padding:16px 20px;background:#102237}
+.ctxPair>div{flex:1;display:grid;gap:1px}
+.ctxPair strong{font-weight:620;font-size:21px;font-variant-numeric:tabular-nums}
+.ctxPair>span{color:var(--mint);font-size:20px}
+.ctxPair .ctxReduction{border-left:1px solid #304359;padding-left:16px;color:#ffbe81}
+.ctxEventInfo .ctxSectionHead,.ctxCompare .ctxSectionHead{padding:14px 18px 8px;flex-wrap:wrap}
+.ctxEventInfo>.ctxNote,.ctxResults>.ctxNote,.ctxRecents>.ctxNote{padding:0 18px 12px}
+.ctxRecents>.ctxNote{padding-top:15px}
+.ctxPicks{gap:4px;flex-wrap:wrap}
+.ctxPicks button,.ctxCitation{font-size:12px;padding:5px 8px;border-radius:6px;color:var(--ink2);background:#152941}
+.ctxPicks button[aria-pressed=true],.ctxPicks button:hover,.ctxCitation:hover,.ctxCitation[aria-pressed=true]{background:#153e42;color:#86f4dc}
+.ctxMessages{max-height:370px;border-top:1px solid var(--line)}
+.ctxMessage,.ctxOriginal,.ctxDraft,.ctxGroup{padding:14px 18px;overflow-wrap:anywhere}
+.ctxMessage+.ctxMessage,.ctxOriginal+.ctxOriginal,.ctxDraft+.ctxDraft,.ctxGroup+.ctxGroup{border-top:1px solid var(--line)}
+.ctxMessageMeta{gap:10px;font-size:12px;margin-bottom:6px}
+.ctxYou,.ctxReply{font-weight:600;color:#89c4ff}
+.ctxReply{color:var(--mint)}
+.ctxEvidence{margin-left:auto;border-radius:6px;color:#bac9d7;background:#243447;padding:2px 7px}
+.ctxEvidence.yes{background:#153a39;color:#83eed1}
+.ctxBody{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;color:var(--ink2);line-height:1.75}
+.ctxLink{color:var(--mint);font-size:12px;margin-top:4px}
+.ctxCompare{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.28fr)}
+.ctxCompareScroll{max-height:440px}
+.ctxOriginal.isSource{background:#113239;box-shadow:inset 3px 0 var(--mint)}
+.ctxGroup h4{font-size:13px;color:var(--mint);margin:0 0 7px}
+.ctxClause{justify-content:space-between;align-items:start;gap:8px;font-size:13px;color:var(--ink2);line-height:1.7}
+.ctxClause+.ctxClause{margin-top:8px}
+.ctxClause>div:last-child{flex:none;max-width:39%;display:flex;gap:4px;flex-wrap:wrap;justify-content:end}
+.ctxCitation{font-size:11px;padding:2px 6px;color:#a8d6ff}
+.ctxOverview,.ctxBottom,.ctxOriginal{scroll-margin-top:calc(var(--head) + 8px)}
+
+@media(max-width:1130px){
+ .ctxLayout{grid-template-columns:215px minmax(0,1fr);gap:12px}
+ .ctxEvents{grid-template-columns:162px minmax(0,1fr)}.ctxStamp{padding:9px}
+ .ctxKpis{gap:12px;padding-inline:16px}.ctxGauge svg{width:38px;height:38px}
+ .ctxKpis>.ctxMetric{padding-left:14px}.ctxMetric strong{font-size:21px}
+ .ctxPair{gap:10px;padding-inline:14px}.ctxPair .ctxReduction{padding-left:12px}
+ .ctxPair time{font-size:10px}
+}
+@media(max-width:940px){
+ .ctxLayout{display:block}.ctxRoster{position:static}.ctxContent{margin-top:12px}
+ .ctxPeople{display:flex;max-height:none;overscroll-behavior-x:contain}
+ .ctxAgent{width:188px;flex:none;padding-block:7px}
+ .ctxRoster .ctxSectionHead{padding:9px 14px}
+ .ctxRoster .ctxSectionHead h2{font-size:14px}.ctxLevel{margin-top:4px}
+ .ctxOverview>.ctxSectionHead{padding:13px 15px 0}.ctxPlot{padding-inline:13px}
+ .ctxOverview>.ctxNote{padding-inline:14px}
+}
+@media(max-width:740px){
+ .ctxTime{font-size:11px}.ctxLayout h2{font-size:14px}
+ .ctxContent{gap:12px}.ctxAgent{width:174px}.ctxTabs{gap:12px;padding-inline:11px}
+ .ctxTabs button{font-size:12px;padding:12px 1px}.ctxTabs small{margin-left:3px}
+ .ctxEvents,.ctxCompare{display:block}.ctxEventList{display:flex;gap:7px}
+ .ctxStamp{flex:none;min-width:142px}
+ .ctxEventInfo,.ctxResults{border-left:0;border-top:1px solid var(--line)}
+ .ctxKpis{gap:12px;padding:14px}
+ .ctxGauge svg{display:none}.ctxMetric strong,.ctxPair strong{font-size:18px}
+ .ctxPair small,.ctxMetric>span{font-size:11px}
+ .ctxCompare .ctxSectionHead,.ctxEventInfo .ctxSectionHead{padding-inline:13px}
+ .ctxEventInfo>.ctxNote,.ctxResults>.ctxNote,.ctxRecents>.ctxNote{padding-inline:13px}
+ .ctxMessage,.ctxOriginal,.ctxDraft,.ctxGroup{padding:11px 13px}
+ .ctxOriginals .ctxCompareScroll{max-height:235px}
+ .ctxPicks{margin-left:0}
+ .ctxCompare .ctxSectionHead,.ctxEventInfo .ctxSectionHead{justify-content:space-between}
+}
+@media(max-width:560px){
+ .ctxTime{flex-basis:100%;margin-left:0}
+ .ctxOverview>.ctxSectionHead{flex-wrap:wrap;row-gap:3px}
+ .ctxKpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .ctxGauge svg{display:block;width:31px;height:31px}.ctxGauge{gap:7px}
+ .ctxKpis>.ctxMetric:nth-child(3){padding:0;border:none}
+ .ctxMetric small{font-size:10px}
+ .ctxPair{padding:11px;gap:8px;display:grid;grid-template-columns:1fr auto 1fr}
+ .ctxPair .ctxReduction{display:flex;align-items:center;gap:10px;border:none;padding:0;grid-column:1/-1}
+ .ctxPair .ctxReduction strong{font-size:14px}
+ .ctxPicks button{font-size:11px;padding:5px}
+ .ctxPair>div:last-child time{margin-left:auto}
+ .ctxTabs{gap:9px}.ctxTabs small{display:none}
+ .capside{gap:6px;flex-wrap:wrap}
+}
+@media(max-width:390px){.ctxGauge svg{display:none}}
+/* Context chart uses its own width, also when the agent drawer is open. */
+.ctxChart{container-type:inline-size;min-width:0;font-size:12px;color:var(--ink2);font-variant-numeric:tabular-nums}
+.ctxChartBlank{min-height:170px;display:grid;place-items:center;text-align:center;color:var(--hint)}
+.ctxChartTop,.ctxChartKeys,.ctxChartKeys span,.ctxChartRead,.ctxChartModes{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ctxChartTop,.ctxChartRead{justify-content:space-between}
+.ctxChartKeys{gap:6px 17px;font-size:11.5px}
+.ctxChartKeys span{gap:7px}
+.ctxChartKeys span:before{content:"";display:inline-block;height:3px;width:16px;border-radius:4px;background:var(--mint);box-shadow:0 0 9px #73ecd826}
+.ctxChartKeys .ctxChartKeyMark:before{background:#ffb86d;width:8px;height:8px;transform:rotate(45deg);border-radius:2px}
+.ctxChartModes{gap:2px;border-radius:8px;padding:2px;background:#071523;line-height:1}
+.ctxChartModes button{padding:6px 10px;border-radius:6px;color:var(--hint);font-size:11.5px}
+.ctxChartModes button[aria-pressed=true]{background:#193a47;color:var(--mint);font-weight:600}
+.ctxChartModes button:hover{color:var(--mint)}
+.ctxChartArea{height:126px;position:relative;margin:39px 10px 28px 47px}
+.ctxChart:not(:has(.ctxChartMarks>*)) .ctxChartArea{margin-top:20px}
+.ctxChartFixed{margin-right:53px}
+.ctxChartGraph,.ctxChartProbe,.ctxChartMarks{position:absolute;inset:0}
+.ctxChartGraph{font-size:11px;color:var(--hint);line-height:1.25}
+.ctxChartGraph svg{position:absolute;inset:0;overflow:visible}
+.ctxChartTick{position:absolute;left:0;width:100%;border-top:1px dashed #294158}
+.ctxChartTick:nth-last-of-type(1){border-top-style:solid}
+.ctxChartTick span{position:absolute;right:calc(100% + 9px);transform:translateY(-55%)}
+.ctxChartTick span+span{left:calc(100% + 9px);right:auto}
+.ctxChartTime{position:absolute;top:calc(100% + 8px);white-space:nowrap}
+.ctxChartLine,.ctxChartCut{stroke:var(--mint);stroke-width:2;stroke-linejoin:round;stroke-linecap:round;fill:none}
+.ctxChartCut{stroke:#ffb86d;stroke-width:1;stroke-dasharray:3 4;opacity:.64}
+.ctxChartCutOn{stroke-width:1.5;opacity:1}
+.ctxChartDot,.ctxChartEstimate{fill:var(--mint);stroke:var(--surface);stroke-width:1.3}
+.ctxChartEstimate{fill:#0a2436;stroke:var(--mint);stroke-width:1.8}
+.ctxChartMarks{bottom:auto;height:23px;top:-34px;pointer-events:none}
+.ctxChartMarks>div,.ctxChartMarks details{position:absolute;top:0;width:0;pointer-events:auto}
+.ctxChartMarks button,.ctxChartMarks summary{display:block;white-space:nowrap;border:1px solid #77573c;border-radius:6px;background:#332922;color:#ffc68a;cursor:pointer;text-align:center;padding:2px 6px;font-size:11px;line-height:16px;list-style:none;min-width:31px;width:max-content;transform:translateX(-50%)}
+.ctxChartMarks button[aria-pressed=true],.ctxChartMarks .ctxChartGroupOn,.ctxChartMarks summary:hover,.ctxChartMarks button:hover{color:#34200e;background:#ffbc77;border-color:#ffbc77;font-weight:650}
+.ctxChartMarks details[open]{z-index:2}
+.ctxChartMarks details>div{position:absolute;top:26px;width:180px;max-height:128px;overflow:auto;scrollbar-width:thin;border:1px solid #496079;background:#112136;border-radius:9px;padding:5px;box-shadow:0 8px 25px #02070f99}
+.ctxChartMarks details button{width:100%;transform:none;background:none;padding:5px;border:0;text-align:left;color:var(--ink2)}
+.ctxChartProbe{cursor:crosshair;touch-action:pan-y pinch-zoom;outline-offset:5px}
+.ctxChartProbe:focus-visible{outline:1px solid var(--mint)}
+.ctxChartGuide{position:absolute;top:0;height:100%;border-left:1px dashed #b4fff3;pointer-events:none}
+.ctxChartGuide i{position:absolute;left:-.5px;width:10px;height:10px;background:#c6fff4;border-radius:50%;border:2px solid #104152;box-shadow:0 0 0 5px #7cffe326;transform:translate(-50%,-50%)}
+.ctxChartGuide time{position:absolute;white-space:nowrap;padding:3px 7px;border-radius:5px;background:#103340;border:1px solid #2a656b;box-shadow:0 3px 8px #03091666;color:#d9fff8;font-size:11px}
+.ctxChartRead{padding-top:5px;gap:2px 12px;color:var(--hint);font-size:11.5px}
+.ctxChartRead span+span{color:var(--ink2)}
+.ctxChartRead b{color:var(--mint);font-weight:650}
+@container (max-width:500px){
+ .ctxChartFixed{margin-right:10px}
+ .ctxChartTick span+span{display:none}
+ .ctxChartRead{align-items:flex-start;flex-direction:column}
+}
+@container (max-width:330px){
+ .ctxChartKeys{gap:5px 10px;font-size:11px}
+ .ctxChartModes button{padding:6px 7px;font-size:11px}
+ .ctxChartGraph{font-size:10px}
+ .ctxChartArea{margin-left:39px}
+ .ctxChartGuide time{font-size:10px;padding:3px 4px}
+}
+@container (max-width:260px){
+ .ctxChartGuide time{display:none}
+}

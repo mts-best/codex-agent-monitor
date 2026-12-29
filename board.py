@@ -13,6 +13,7 @@ import time
 import webbrowser
 import usage
 import prompts
+import context_view
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -96,7 +97,7 @@ class Reader:
             result = self.details(db,log,run)
             return dict(now=now_ms(),runs=runs,run=run,**result)
 
-    def watch(self, selected, pinned, auto):
+    def watch(self, selected, pinned, auto, *, context='', compression=0):
         with self.lock, closing(readonly(self.home/'state_5.sqlite')) as db, \
                 closing(readonly(self.home/'thread_history_1.sqlite')) as log:
             runs=self.catalog(db,log)
@@ -129,6 +130,10 @@ class Reader:
             visible=[r for r in runs if r['latest'] or (selected and r['sid']==available[selected]['sid'])]
             if full is not None:
                 sid=available[selected]['sid']
+                if context:
+                    full['context']=context_view.build(
+                        self.home,db,log,available[selected],full,context,compression,
+                        clean=clean,states=STATES,now=now_ms())
                 for r in visible:
                     if r['sid'] != sid: continue
                     tid=r['tid']
@@ -289,8 +294,11 @@ class Handler(BaseHTTPRequestHandler):
         tid=params.get('turn',[''])[0]
         pins=params.get('pins',[''])[0].split(',')[:20]
         auto=params.get('auto',['1'])[0]=='1'
+        context=params.get('context',[''])[0][:100]
+        when=params.get('compression',[''])[0]
+        compression=int(when) if len(when)<=16 and when.isdecimal() else 0
         try:
-            self.send_data(200,self.server.reader.watch(tid,pins,auto))
+            self.send_data(200,self.server.reader.watch(tid,pins,auto,context=context,compression=compression))
         except LookupError as exc:
             self.send_data(404,{'error':str(exc)})
         except (sqlite3.Error,OSError):

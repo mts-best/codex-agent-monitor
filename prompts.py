@@ -12,7 +12,8 @@ _BOUNDARY = re.compile(
 )
 _CONTEXT = re.compile(
     r"(?is)<(environment_context|app-context|in-app-browser-context|instructions|"
-    r"permissions|skills_instructions)\b[^>]*>.*?(?:</\1\s*>|\Z)"
+    r"permissions|skills_instructions|system|developer|analysis|reasoning|tool_result|"
+    r"tool_output|multi_agent_role|multi_agent_mode)\b[^>]*>.*?(?:</\1\s*>|\Z)"
 )
 _DATA = re.compile(r"""(?i)data:[^,\s]*;base64,[A-Za-z0-9+/_=-]+""")
 _LOCAL = re.compile(
@@ -41,7 +42,7 @@ def _body(item, clean):
     if not isinstance(parts, list):
         return '', 0
     for part in parts:
-        if not isinstance(part, dict):
+        if not isinstance(part, dict) or part.get('role','user')!='user':
             continue
         kind = part.get('type')
         if not isinstance(kind, str):
@@ -92,7 +93,8 @@ def questions(db, sid, tid, clean):
     for stamp, payload in rows:
         try:
             item = json.loads(payload)
-            if not isinstance(item, dict) or item.get('type', 'userMessage') != 'userMessage':
+            if (not isinstance(item, dict) or item.get('type', 'userMessage') != 'userMessage'
+                    or item.get('role','user')!='user' or item.get('phase') not in (None,'user')):
                 continue
             text, attachments = _body(item, clean)
             if text or attachments:

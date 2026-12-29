@@ -76,7 +76,7 @@ function quota(layout){
 const stat=(name,value,suffix='')=>'<div class="stat"><span>'+name+'</span><b class="num">'+value+'<small>'+suffix+'</small></b></div>';
 function summary(b){
  const sub=b.agents.slice(1), amt=b.usage?.total_tokens;
- return '<section class="panel"><div class="cap split"><div style="min-width:0"><div class="title"><button class="boardname truncate" '+attr('pick',b.run.tid)+'>'+esc(b.run.title)+'</button>'+pill(phase(b.agents[0]))+'</div><div class="meta">'+esc(b.run.project)+' · '+stamp(b.run.start)+' 开始 · '+sub.length+' 个子代理 · 本轮 '+compact(amt)+(b.partial?'*':'')+' / 对话累计 '+compact(b.cumulative)+' tokens</div></div><div class="capside">'+pin(b.run.sid)+'<button class="arr" '+attr('pick',b.run.tid)+'>流转图 →</button><button class="small fast" '+attr('reviewPick',b.run.tid)+'>复盘</button></div></div>'+
+ return '<section class="panel"><div class="cap split"><div style="min-width:0"><div class="title"><button class="boardname truncate" '+attr('pick',b.run.tid)+'>'+esc(b.run.title)+'</button>'+pill(phase(b.agents[0]))+'</div><div class="meta">'+esc(b.run.project)+' · '+stamp(b.run.start)+' 开始 · '+sub.length+' 个子代理 · 本轮 '+compact(amt)+(b.partial?'*':'')+' / 对话累计 '+compact(b.cumulative)+' tokens</div></div><div class="capside">'+pin(b.run.sid)+'<button class="arr" '+attr('pick',b.run.tid)+'>流转图 →</button><button class="small fast" '+attr('contextPick',b.run.tid)+'>上下文</button><button class="small fast" '+attr('reviewPick',b.run.tid)+'>复盘</button></div></div>'+
  '<div class="gridhead"><span>代理 / 分工</span><span>状态</span><span>最近动作</span><span class="center">工具</span><span class="center">联络</span><span class="right">Tokens</span><span class="right">用时</span></div>'+
  b.agents.map((a,i)=>'<button class="subrow" '+attr('agent',a.id)+' data-turn="'+b.run.tid+'">'+who(a,i)+pill(phase(a))+'<span class="activity truncate" title="'+esc(a.activity)+'">'+esc(a.activity||'等待公开活动')+'</span><span class="num center">'+a.tools+'</span><span class="num center">'+a.contacts+'</span><span class="num right">'+amount(a)+'</span><span class="muted num right">'+duration(elapsed(a))+'</span></button>').join('')+'</section>';
 }
@@ -159,7 +159,10 @@ function render(){
  if(view==='replay'&&frozen&&node.querySelector('.playback')&&snap.detail?.run.tid===frozen.run.tid){
   refreshBlock($('.deskTitle'),turnHeading(frozen));return;
  }
+ const contextUI=view==='context'&&snap.detail;
+ const saved=contextUI?ContextView.capture(node):null;
  refreshBlock(node,snap.detail?detail(snap.detail):overview());
+ if(contextUI)ContextView.mount(node,saved);
  if(view==='replay'&&frozen&&$('#past')&&!$('#past').hasChildNodes())seek();
  if(map&&$('.mapViewport')){
   $('.mapViewport').scrollLeft=x;$('.mapViewport').scrollTop=y;
@@ -183,6 +186,7 @@ async function sync(){
   for(const [sid,when] of guarded)if(Date.now()-when>120000)guarded.delete(sid);
   const watched=[...new Set([...pins,...(auto?[...guarded.keys()]:[])])].slice(0,20);
   const args=new URLSearchParams({turn:page,pins:watched.join(','),auto:auto?'1':'0'});
+  if(view==='context'&&page)ContextView.request(args);
   const res=await fetch('/api/live?'+args,{headers:{'X-Board-Key':key},cache:'no-store',signal:controller.signal});
   const data=await res.json();
   if(token!==v)return;
@@ -199,7 +203,7 @@ async function sync(){
   if(auto)for(const r of data.runs)if(r.latest&&r.status==='live')guarded.set(r.sid,Date.now());
   if(focused&&page){
    const head=data.runs.find(r=>r.sid===focused&&r.latest);
-   if(head&&head.tid!==page&&(view==='work'||view==='flow'&&graphState.trace<0)){resetDesk();page=head.tid;selected='';scope='';return sync()}
+   if(head&&head.tid!==page&&(view==='work'||view==='context'||view==='flow'&&graphState.trace<0)){resetDesk();page=head.tid;selected='';scope='';return sync()}
   }
   snap=data;online=true;lastUpdate=data.now;
   $('#notice').hidden=true;$('#sync').innerHTML='<i class="dot live"></i>本机同步 · '+clock(data.now);
@@ -227,6 +231,8 @@ document.addEventListener('click',e=>{
  const button=e.target.closest('[data-action]');
  if(!button){if(!e.target.closest('aside'))document.body.classList.remove('show');return}
  const action=button.dataset.action,id=button.dataset.id||'';
+ if(action==='contextPick')return openPage(id,'','context');
+ if(view==='context'&&action.startsWith('ctx'))return ContextView.action(action,id,button);
  switch(action){
  case 'home':return openPage();
  case 'reviewPick':return openPage(id,'','review');
@@ -238,7 +244,8 @@ document.addEventListener('click',e=>{
   if(button.classList.contains('pick')){
    const head=snap.runs.find(r=>r.tid===id),old=railMemory.get(head?.sid);
    // A new or running turn takes priority over an old reading position.
-   if(old?.latest===id&&head.status!=='live')return openPage(old.tid);
+   if(old?.latest===id&&head.status!=='live')return openPage(old.tid,'',view==='context'?'context':'flow');
+   if(view==='context')return openPage(id,'','context');
   }
   return openPage(id);
  }

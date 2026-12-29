@@ -320,7 +320,7 @@ function quota(layout){
 const stat=(name,value,suffix='')=>'<div class="stat"><span>'+name+'</span><b class="num">'+value+'<small>'+suffix+'</small></b></div>';
 function summary(b){
  const sub=b.agents.slice(1), amt=b.usage?.total_tokens;
- return '<section class="panel"><div class="cap split"><div style="min-width:0"><div class="title"><button class="boardname truncate" '+attr('pick',b.run.tid)+'>'+esc(b.run.title)+'</button>'+pill(phase(b.agents[0]))+'</div><div class="meta">'+esc(b.run.project)+' · '+stamp(b.run.start)+' 开始 · '+sub.length+' 个子代理 · 本轮 '+compact(amt)+(b.partial?'*':'')+' / 对话累计 '+compact(b.cumulative)+' tokens</div></div><div class="capside">'+pin(b.run.sid)+'<button class="arr" '+attr('pick',b.run.tid)+'>流转图 →</button><button class="small fast" '+attr('reviewPick',b.run.tid)+'>复盘</button></div></div>'+
+ return '<section class="panel"><div class="cap split"><div style="min-width:0"><div class="title"><button class="boardname truncate" '+attr('pick',b.run.tid)+'>'+esc(b.run.title)+'</button>'+pill(phase(b.agents[0]))+'</div><div class="meta">'+esc(b.run.project)+' · '+stamp(b.run.start)+' 开始 · '+sub.length+' 个子代理 · 本轮 '+compact(amt)+(b.partial?'*':'')+' / 对话累计 '+compact(b.cumulative)+' tokens</div></div><div class="capside">'+pin(b.run.sid)+'<button class="arr" '+attr('pick',b.run.tid)+'>流转图 →</button><button class="small fast" '+attr('contextPick',b.run.tid)+'>上下文</button><button class="small fast" '+attr('reviewPick',b.run.tid)+'>复盘</button></div></div>'+
  '<div class="gridhead"><span>代理 / 分工</span><span>状态</span><span>最近动作</span><span class="center">工具</span><span class="center">联络</span><span class="right">Tokens</span><span class="right">用时</span></div>'+
  b.agents.map((a,i)=>'<button class="subrow" '+attr('agent',a.id)+' data-turn="'+b.run.tid+'">'+who(a,i)+pill(phase(a))+'<span class="activity truncate" title="'+esc(a.activity)+'">'+esc(a.activity||'等待公开活动')+'</span><span class="num center">'+a.tools+'</span><span class="num center">'+a.contacts+'</span><span class="num right">'+amount(a)+'</span><span class="muted num right">'+duration(elapsed(a))+'</span></button>').join('')+'</section>';
 }
@@ -403,7 +403,10 @@ function render(){
  if(view==='replay'&&frozen&&node.querySelector('.playback')&&snap.detail?.run.tid===frozen.run.tid){
   refreshBlock($('.deskTitle'),turnHeading(frozen));return;
  }
+ const contextUI=view==='context'&&snap.detail;
+ const saved=contextUI?ContextView.capture(node):null;
  refreshBlock(node,snap.detail?detail(snap.detail):overview());
+ if(contextUI)ContextView.mount(node,saved);
  if(view==='replay'&&frozen&&$('#past')&&!$('#past').hasChildNodes())seek();
  if(map&&$('.mapViewport')){
   $('.mapViewport').scrollLeft=x;$('.mapViewport').scrollTop=y;
@@ -427,6 +430,7 @@ async function sync(){
   for(const [sid,when] of guarded)if(Date.now()-when>120000)guarded.delete(sid);
   const watched=[...new Set([...pins,...(auto?[...guarded.keys()]:[])])].slice(0,20);
   const args=new URLSearchParams({turn:page,pins:watched.join(','),auto:auto?'1':'0'});
+  if(view==='context'&&page)ContextView.request(args);
   const res=await fetch('/api/live?'+args,{headers:{'X-Board-Key':key},cache:'no-store',signal:controller.signal});
   const data=await res.json();
   if(token!==v)return;
@@ -443,7 +447,7 @@ async function sync(){
   if(auto)for(const r of data.runs)if(r.latest&&r.status==='live')guarded.set(r.sid,Date.now());
   if(focused&&page){
    const head=data.runs.find(r=>r.sid===focused&&r.latest);
-   if(head&&head.tid!==page&&(view==='work'||view==='flow'&&graphState.trace<0)){resetDesk();page=head.tid;selected='';scope='';return sync()}
+   if(head&&head.tid!==page&&(view==='work'||view==='context'||view==='flow'&&graphState.trace<0)){resetDesk();page=head.tid;selected='';scope='';return sync()}
   }
   snap=data;online=true;lastUpdate=data.now;
   $('#notice').hidden=true;$('#sync').innerHTML='<i class="dot live"></i>本机同步 · '+clock(data.now);
@@ -471,6 +475,8 @@ document.addEventListener('click',e=>{
  const button=e.target.closest('[data-action]');
  if(!button){if(!e.target.closest('aside'))document.body.classList.remove('show');return}
  const action=button.dataset.action,id=button.dataset.id||'';
+ if(action==='contextPick')return openPage(id,'','context');
+ if(view==='context'&&action.startsWith('ctx'))return ContextView.action(action,id,button);
  switch(action){
  case 'home':return openPage();
  case 'reviewPick':return openPage(id,'','review');
@@ -482,7 +488,8 @@ document.addEventListener('click',e=>{
   if(button.classList.contains('pick')){
    const head=snap.runs.find(r=>r.tid===id),old=railMemory.get(head?.sid);
    // A new or running turn takes priority over an old reading position.
-   if(old?.latest===id&&head.status!=='live')return openPage(old.tid);
+   if(old?.latest===id&&head.status!=='live')return openPage(old.tid,'',view==='context'?'context':'flow');
+   if(view==='context')return openPage(id,'','context');
   }
   return openPage(id);
  }
@@ -1009,14 +1016,430 @@ async function exportFlowPng(m) {
   return await new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(new Error('PNG 编码失败。')),'image/png'));
  }finally{canvas.width=canvas.height=0}
 }
+// Context samples are per call. Keep the two axes explicit; never accumulate usage.
+const ContextChart=(()=>{
+ let mode='time';
+ const valid=t=>Number.isFinite(t)&&t>0&&t<8640000000000000;
+ const number=n=>n.toLocaleString('zh-CN');
+ const pct=n=>+(100*n).toFixed(1)+'%';
+ const short=n=>n>=1e6?+(n/1e6).toFixed(2)+'M':n>=1e3?+(n/1000).toFixed(1)+'K':String(Math.round(n));
+ function time(at,day=false,sec=true){
+  const d=new Date(at), two=n=>String(n).padStart(2,'0');
+  return (day?(d.getMonth()+1)+'/'+d.getDate()+' ':'')+two(d.getHours())+':'+two(d.getMinutes())+(sec?':'+two(d.getSeconds()):'');
+ }
+ function render(points=[],events=[],activeStart){
+  // The chart carries numbers only. Retained messages never enter the plot or its tooltips.
+  const marks=(events||[]).filter(e=>valid(e?.start)).map(e=>[e.start,valid(e.end)&&e.end>=e.start?e.end:0]).sort((a,b)=>a[0]-b[0]);
+  const byTime=new Map();
+  for(const p of [...(points||[]),...(events||[]).flatMap(e=>[e?.before,e?.after])]){
+   if(!valid(p?.at))continue;
+   const fallback=p.input===0&&Number.isFinite(p.total)&&p.total>0;
+   const count=fallback?p.total:p.input;
+   if(!Number.isFinite(count)||count<=0)continue;
+   if(fallback&&byTime.has(p.at))continue;
+   byTime.set(p.at,[p.at,count,valid(p.window)?p.window:0,+fallback]);
+  }
+  const series=[...byTime.values()].sort((a,b)=>a[0]-b[0]);
+  if(!series.length&&!marks.length)return '<div class="ctxChart"><div class="ctxChartBlank">暂无上下文采样，等待本机记录更新</div></div>';
+  const data=JSON.stringify([series,marks,valid(+activeStart)?+activeStart:0]);
+  return '<div class="ctxChart" data-samples=\''+data+'\'></div>';
+ }
+
+ function mount(root){
+  const box=root?.matches?.('.ctxChart')?root:root?.querySelector('.ctxChart');
+  if(!box?.dataset.samples||box._ctxMounted)return;
+  box._ctxMounted=true;
+  const [samples,events,active]=JSON.parse(box.dataset.samples);
+  const count=samples.length, first=samples[0], last=samples.at(-1);
+  const low=Math.min(first?.[0]??Infinity,events[0]?.[0]??Infinity);
+  const high=events.reduce((v,[start,end])=>Math.max(v,end||start),last?.[0]||0);
+  const days=new Date(low).toDateString()!==new Date(high).toDateString();
+  const ratio=count>0&&samples.every(p=>p[2]>0), fixed=ratio&&samples.every(p=>p[2]===first[2]);
+  const value=p=>ratio?p[1]/p[2]:p[1];
+  const peak=samples.reduce((m,p)=>Math.max(m,value(p)),0);
+  const top=ratio?Math.max(1,Math.ceil(peak*4)/4):Math.max(4,Math.ceil(peak/4)*4);
+  const h=126, y=p=>(1-value(p)/top)*h;
+  const absX=(t,width)=>high>low?(t-low)*width/(high-low):width/2;
+  const label=ratio?'输入占比':'输入 Tokens';
+  box.innerHTML='<div class="ctxChartTop">'+
+    '<div class="ctxChartKeys">'+(count?'<span>'+label+'</span>':'')+(events.length?'<span class="ctxChartKeyMark">压缩点</span>':'')+'</div>'+
+    (count>1?'<div class="ctxChartModes" role="group" aria-label="横轴排列"><button type="button" data-scale="time">按时间</button><button type="button" data-scale="sample">按采样</button></div>':'')+
+   '</div><div class="ctxChartArea'+(fixed?' ctxChartFixed':'')+'">'+
+   '<div class="ctxChartGraph"></div>'+
+   (count?'<div class="ctxChartProbe" tabindex="0" role="slider" aria-label="查看上下文采样" aria-valuemin="1" aria-valuemax="'+count+'"><div class="ctxChartGuide" hidden><i></i><time></time></div></div>':'')+
+   '<div class="ctxChartMarks"></div></div><div class="ctxChartRead"></div>';
+  const find=sel=>box.querySelector(sel);
+  const area=find('.ctxChartArea'),graph=find('.ctxChartGraph'),pins=find('.ctxChartMarks');
+  const probe=find('.ctxChartProbe'),guide=find('.ctxChartGuide'),read=find('.ctxChartRead');
+  const modes=[...box.querySelectorAll('[data-scale]')];
+  let positions=[], width=0, inspect=-1;
+  function show(index){
+   if(!count){read.textContent='已记录压缩时间，暂无上下文采样';return}
+   inspect=index;
+   const i=index<0?count-1:index, [at,n,cap,estimated]=samples[i];
+   const when=time(at,true), share=cap?' · '+pct(n/cap):'';
+   const text=(estimated?'总量估算 ':'输入 ')+number(n)+(cap?' / '+number(cap):'')+' Tokens';
+   read.innerHTML='<span>'+(index<0?'最新':'采样 '+(i+1))+' · '+when+'</span><span>'+text+(cap?'　<b>'+pct(n/cap)+'</b>':'')+'</span>';
+   probe.setAttribute('aria-valuenow',i+1);
+   probe.setAttribute('aria-valuetext',when+' '+text+share);
+   guide.hidden=index<0;
+   if(index>=0){
+    const x=positions[i];
+    guide.style.left=x+'px';
+    guide.querySelector('i').style.top=y(samples[i])+'px';
+    const tip=guide.querySelector('time');
+    tip.textContent=time(at)+share;
+    tip.style.left=(x>width/2?'-8px':'8px');
+    tip.style.transform=(x>width/2?'translateX(-100%)':'none');
+    tip.style.top=(y(samples[i])<h/2?h-28:3)+'px';
+   }
+  }
+  function draw(){
+   width=area.clientWidth;
+   if(!width)return;
+   const ordinal=mode==='sample'&&count>1;
+   for(const b of modes)b.setAttribute('aria-pressed',String(b.dataset.scale===mode));
+   positions=samples.map(([at],i)=>ordinal?width*i/(count-1):absX(at,width));
+   // Interpolate a compression's position between adjacent observations on the sample axis.
+   function eventX(at){
+    if(!ordinal)return absX(at,width);
+    const i=samples.findIndex(p=>p[0]>=at);
+    if(i<=0)return i===0?0:width;
+    return positions[i-1]+(positions[i]-positions[i-1])*(at-samples[i-1][0])/(samples[i][0]-samples[i-1][0]);
+   }
+   let axes='',line='',fill='',dots='',cuts='';
+   if(count)for(let i=0;i<=4;i++){
+    const v=top*(1-i/4);
+    axes+='<div class="ctxChartTick" style="top:'+h*i/4+'px"><span>'+(ratio?pct(v):short(v))+'</span>'+(fixed?'<span>'+short(v*first[2])+'</span>':'')+'</div>';
+   }
+   const seconds=high-low<360000;
+   const steps=Math.max(1,Math.min(7,Math.floor(width/(days?100:seconds?76:62)),ordinal?count-1:Infinity));
+   const lone=high===low;
+   for(let i=0;i<=(lone?0:steps);i++){
+    const t=lone ? .5 : i/steps, k=Math.round(t*(count-1));
+    const x=ordinal?positions[k]:t*width;
+    const tick=ordinal?'#'+(k+1):time(low+(high-low)*t,days,seconds);
+    axes+='<span class="ctxChartTime" style="left:'+x+'px;transform:translateX('+(t===0?0:t===1?-100:-50)+'%)">'+tick+'</span>';
+   }
+   const marks=events.map(([start,end],index)=>({start,end,x:eventX(start),endX:eventX(end||start),index,selected:start===active}));
+   const path=(i)=>positions[i].toFixed(2)+' '+y(samples[i]).toFixed(2);
+   // Break the area across compactions and inactive periods instead of inventing samples.
+   let from=0,evt=0;
+   for(let i=0;i<count;i++){
+    let compressed=false;
+    while(evt<marks.length&&marks[evt].start<samples[i][0]){
+     if(i&&marks[evt].start>=samples[i-1][0])compressed=true;
+     evt++;
+    }
+    if(i&&(compressed||(!ordinal&&samples[i][0]-samples[i-1][0]>900000))){
+     fill+=' L'+positions[i-1]+' '+h+' Z ';
+     from=i;
+    }
+    if(i===from)fill+='M'+positions[i]+' '+h;
+    fill+=' L'+path(i);
+    line+=(i===from?' M':' L')+path(i);
+    if(!i||i===count-1||from===i||count<22||samples[i][3])
+     dots+='<circle cx="'+positions[i]+'" cy="'+y(samples[i])+'" r="'+(i===count-1?4:2.7)+'" class="'+(samples[i][3]?'ctxChartEstimate':'ctxChartDot')+'"/>';
+   }
+   if(count)fill+=' L'+positions.at(-1)+' '+h+' Z';
+   const gradient='ctxChartFill';
+   const slot=marks.length>=100?50:39, capacity=Math.max(1,Math.floor(width/slot));
+   const groups=[];
+   for(const m of marks){
+    const zone=marks.length<=capacity?m.index:Math.min(capacity-1,Math.floor(m.x/width*capacity));
+    if(groups.at(-1)?.zone!==zone)groups.push({zone,items:[]});
+    groups.at(-1).items.push(m);
+    cuts+='<rect x="'+m.x+'" y="0" width="'+Math.max(1,m.endX-m.x)+'" height="'+h+'" fill="#ffb86d" opacity="'+(m.selected ? .22 : .10)+'"/>';
+   }
+   // Reserve a separate row for compression buttons. Close labels move, event times never do.
+   let right=width-slot/2;
+   for(let i=groups.length-1;i>=0;i--){
+    const g=groups[i];
+    g.x=Math.max(slot*(i+.5),Math.min(right,(g.items[0].x+g.items.at(-1).x)/2));
+    right=g.x-slot;
+   }
+   const markButton=(m,expanded)=>{
+    const n=m.index+1, when=time(m.start,true);
+    const desc='第 '+n+' 次压缩 · '+when+(m.end?' – '+time(m.end,days):' · 进行中');
+    return '<button type="button" data-action="ctxEvent" data-id="'+m.start+'" aria-pressed="'+m.selected+'" title="'+desc+'" aria-label="'+desc+'">'+(expanded?'#'+n+'　'+when:'#'+n)+'</button>';
+   };
+   pins.innerHTML=groups.map(g=>{
+    const chosen=g.items.find(m=>m.selected);
+    for(const m of g.items){
+     cuts+='<path d="M'+g.x+' -12 L'+m.x+' 0 V'+h+'" class="ctxChartCut'+(m.selected?' ctxChartCutOn':'')+'"/>';
+    }
+    const style='style="left:'+g.x+'px"';
+    if(g.items.length===1)return '<div '+style+'>'+markButton(g.items[0],false)+'</div>';
+    const offset=Math.min(0,Math.max(-g.x,Math.min(-90,width-g.x-180)));
+    return '<details '+style+'><summary class="'+(chosen?'ctxChartGroupOn':'')+'" title="选择压缩记录">'+g.items.length+' 次</summary><div style="left:'+offset+'px">'+g.items.map(m=>markButton(m,true)).join('')+'</div></details>';
+   }).join('');
+   graph.innerHTML=axes+'<svg width="100%" height="'+h+'" aria-hidden="true"><defs><linearGradient id="'+gradient+'" x1="0" x2="0" y1="0" y2="'+h+'" gradientUnits="userSpaceOnUse"><stop stop-color="#55ecd4" stop-opacity=".36"/><stop offset="1" stop-color="#55ecd4" stop-opacity=".03"/></linearGradient></defs>'+
+    '<path fill="url(#'+gradient+')" d="'+fill+'"/>'+cuts+'<path class="ctxChartLine" d="'+line+'"/>'+dots+'</svg>';
+   show(inspect);
+  }
+  function point(e){
+   const x=e.clientX-area.getBoundingClientRect().left;
+   let a=0,b=positions.length-1;
+   while(a<b){const mid=(a+b)>>1;if(x>(positions[mid]+positions[mid+1])/2)a=mid+1;else b=mid}
+   if(a!==inspect)show(a);
+  }
+  for(const b of modes)b.onclick=()=>{mode=b.dataset.scale;draw()};
+  pins.addEventListener('toggle',e=>{
+   if(e.target.open)for(const other of pins.querySelectorAll('details[open]'))if(other!==e.target)other.open=false;
+  },true);
+  pins.addEventListener('click',e=>{
+   const group=e.target.closest('details');
+   if(group&&e.target.closest('button'))group.open=false;
+  });
+  pins.addEventListener('focusout',e=>{if(!pins.contains(e.relatedTarget))for(const d of pins.querySelectorAll('details[open]'))d.open=false});
+  pins.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=e.target.closest('details');if(d){d.open=false;d.querySelector('summary').focus()}}});
+  if(probe){
+   probe.onpointermove=probe.onpointerdown=probe.onpointerenter=point;
+   probe.onpointerleave=e=>{if(e.pointerType==='mouse')show(-1)};
+   probe.onblur=()=>show(-1);
+   probe.onkeydown=e=>{
+    const i=inspect<0?count-1:inspect;
+    const next={ArrowLeft:i-1,ArrowRight:i+1,ArrowUp:i+1,ArrowDown:i-1,Home:0,End:count-1,Escape:-1}[e.key];
+    if(next===undefined)return;
+    e.preventDefault();
+    show(e.key==='Escape'?-1:Math.max(0,Math.min(count-1,next)));
+   };
+  }
+  const observer=new ResizeObserver(()=>{
+   if(!box.isConnected)observer.disconnect();
+   else if(area.clientWidth!==width)draw();
+  });
+  observer.observe(area);
+  draw();
+ }
+ return {render,mount};
+})();
+// Keep UI choices in this tab. The monitor never persists question text or turn snapshots.
+const ContextView=(()=>{
+ const choices=new Map();
+ function state(sid){
+  if(!choices.has(sid)){
+   if(choices.size>=64)choices.delete(choices.keys().next().value);
+   choices.set(sid,{owner:'',event:0,tab:'',filter:'all',source:'',question:0,fold:new Set(),turn:''});
+  }
+  return choices.get(sid);
+ }
+ const ui=()=>state(snap.detail.run.sid);
+ function request(params){
+  const sid=snap?.runs.find(r=>r.tid===page)?.sid||focused;
+  const choice=choices.get(sid);
+  params.set('context',choice?.owner||'root');
+  if(choice?.event)params.set('compression',String(choice.event));
+ }
+ const dateTime=t=>t?date(t)+' '+clock(t):'—';
+ const valid=x=>Number.isFinite(x)&&x>=0;
+ const ratio=p=>p&&valid(p.input)&&p.window>0?100*p.input/p.window:null;
+ const percent=n=>n==null?'—':n.toFixed(1)+'%';
+ const pctColor=n=>n==null?'var(--hint)':n>=90?'#ff9d86':n>=75?'#ffbf79':'var(--mint)';
+ const button=(action,id,text,on=false,cls='')=>`<button ${attr(action,id)} class="${cls}" aria-pressed="${on}">${text}</button>`;
+ const empty=msg=>`<p class="ctxBlank">${msg}</p>`;
+ function paragraph(value,id,length=168){
+  const text=String(value||''),open=ui().fold.has(id);
+  const long=text.length>length;
+  return `<div class="ctxBody">${esc(long&&!open?text.slice(0,length)+'…':text)||'仅附件'}</div>`+
+   (long?button('ctxFold',id,open?'收起':'展开全文',open,'ctxLink'):'');
+ }
+ function agentList(c){
+  const rows=c.agents.map((a,i)=>{
+   const pct=ratio(a.latest);
+   const title=a.name+(a.alias?' · '+a.alias:'');
+   return `<button class="ctxAgent" ${attr('ctxAgent',a.id)} aria-pressed="${a.id===c.owner}" title="${esc(title)}" style="${tone(i)};--level:${pctColor(pct)}">
+    <span class="ctxPerson">${avatar(i)}<span><b class="truncate">${esc(a.name)}</b><small class="truncate">${esc(a.alias||(!i?'任务协调':a.inTurn?'本轮子代理':'其他轮次'))}</small></span><i class="dot ${a.state}" aria-label="${label[a.state]}"></i></span>
+    <span class="ctxLevel"><strong>${percent(pct)}</strong><span class="track"><i style="width:${Math.min(100,pct??0)}%"></i></span><small>${a.count? a.count+' 次压缩':a.inTurn?'本轮':'历史'}</small></span>
+   </button>`;
+  }).join('');
+  return `<section class="ctxRoster panel"><div class="ctxSectionHead"><h2>代理线程 <small>${c.agents.length}</small></h2><span class="muted">${c.agents.filter(a=>a.state==='live').length} 运行中</span></div>
+   <div class="ctxPeople" data-ctx-scroll="roster" aria-label="切换代理">${rows}</div></section>`;
+ }
+ function overview(c,a){
+  const p=a.latest,n=ratio(p),evt=c.events.at(-1);
+  const remain=n==null?null:Math.max(0,p.window-p.input);
+  const stat=(title,value,note)=>`<div class="ctxMetric"><span>${title}</span><strong>${value}</strong><small>${note}</small></div>`;
+  const note=a.unavailable?'当前线程的用量记录暂时无法读取。':!p?'尚无可用的上下文样本。公开问答和需求对照仍可查看。':
+   '占用率按最近一次模型输入估算。图表覆盖该线程的可用历史，不累加其他代理或此前调用。';
+  const name=esc(a.name)+(a.alias?' · '+esc(a.alias):'');
+  return `<section class="panel ctxOverview"><div class="ctxSectionHead"><h2 class="ctxName">${name}</h2>${pill(a.state)}
+    <span class="ctxTime">${p?'采样于 '+dateTime(p.at):'等待采样'}</span></div>
+   <div class="ctxKpis" style="--level:${pctColor(n)}">
+    <div class="ctxGauge"><svg viewBox="0 0 42 42" aria-hidden="true"><circle cx="21" cy="21" r="17"/><circle cx="21" cy="21" r="17" pathLength="100" stroke-dasharray="${Math.min(n??0,100)} 100"/></svg>
+     ${stat('窗口占用',percent(n),'最近一次输入')}</div>
+    ${stat('输入 Tokens',int(p?.input),'窗口 '+int(p?.window))}
+    ${stat('估算剩余',int(remain),'Tokens')}
+    ${stat('历史压缩',int(a.count)+'<em> 次</em>',evt?(evt.end?'最近 '+stamp(evt.end):'压缩中'):'尚未记录')}
+   </div>
+   <div class="ctxPlot">${ContextChart.render(c.points,c.events,c.retention?.start||evt?.start||0)}</div>
+   <p class="ctxNote">${note}</p></section>`;
+ }
+ function messages(items,prefix,showStatus=false){
+  return items.map((m,i)=>{
+   const yes=m.status==='retained';
+   return `<article class="ctxMessage"><div class="ctxMessageMeta"><span class="${m.role==='user'?'ctxYou':'ctxReply'}">${m.role==='user'?'提问':m.progress?'进展':'答复'}</span>
+    <time>${dateTime(m.at)}</time>${m.attachments?'<small>'+int(m.attachments)+' 个附件</small>':''}${showStatus?`<span class="ctxEvidence ${yes?'yes':''}">${yes?(m.partial?'部分保留':'已保留'):'未核实'}</span>`:''}</div>
+    ${paragraph(m.text,prefix+':'+(m.at||i)+':'+i,148)}</article>`;
+  }).join('');
+ }
+ function compression(c,s){
+  if(!c.events.length)return empty('该线程还没有压缩记录。出现压缩后，这里会列出起止时间、前后输入量和能核实的保留内容。');
+  const r=c.retention;
+  const ev=c.events.find(e=>e.start===(s.event||r?.start))||c.events.at(-1);
+  const all=c.events.map((e,i)=>{
+   const range=e.end?(date(e.start)===date(e.end)?clock(e.end):dateTime(e.end)):'压缩中';
+   return button('ctxEvent',e.start,`<span>第 ${i+1} 次 <small>${date(e.start)}</small></span><b>${clock(e.start)} – ${range}</b>`,ev.start===e.start,'ctxStamp');
+  }).reverse().join('');
+  const before=ev.before,after=ev.after,hasPair=before?.input>0&&after?.input>0;
+  const change=hasPair?+(100*(1-after.input/before.input)).toFixed(1):null;
+  const count=(p,txt)=>`<div><small>${txt}</small><strong>${int(p?.input)}</strong><time>${p?dateTime(p.at):'尚无样本'}</time></div>`;
+  const pair=`<div class="ctxPair">
+   ${count(before,'压缩前最后一次输入')}<span>→</span>${count(after,'压缩后首次输入')}
+   <div class="ctxReduction"><small>输入量变化</small><strong>${change==null?'—':(change>0?'−':change<0?'+':'')+Math.abs(change)+'%'}</strong><time>${ev.end?'压缩耗时 '+duration(ev.end-ev.start):'压缩中'}</time></div>
+  </div>`;
+  let results='';
+  if(!ev.end)results=empty('压缩正在进行，完成后自动更新。');
+  else if(!r||r.start!==ev.start)results=empty('该次压缩暂无可核实的保留记录。');
+  else {
+   const items=r.items||[];
+   const classification=m=>m.status==='retained'?(m.partial?'partial':'retained'):'unknown';
+   const counts={retained:0,partial:0,unknown:0};
+   for(const m of items)counts[classification(m)]++;
+   const list=s.filter==='all'?items:items.filter(m=>classification(m)===s.filter);
+   const controls=[['all','全部',items.length],['retained','已保留',counts.retained],['partial','部分保留',counts.partial],['unknown','未核实',counts.unknown]]
+    .map(([k,t,n])=>button('ctxFilter',k,t+' '+n,s.filter===k)).join('');
+   const note=!r.available?'这次压缩缺少可用的保留索引，无法判断哪些原文仍在上下文中。':
+    '只核对该次压缩的保留记录。含附件或记录不全时标为部分保留。未核实的内容可能已被概括，不能据此认定已删除。';
+   results=`<div class="ctxSectionHead"><h3>压缩前的公开问答</h3><div class="ctxPicks">${controls}</div></div>
+    <p class="ctxNote">${note}${r.partial?' 保留记录不完整。':''}${r.truncated?' 仅列出部分记录。':''}</p>
+    <div class="ctxMessages" data-ctx-scroll="e${ev.start}-${s.filter}">${messages(list,'e'+ev.start,true)||empty('此筛选下没有可展示的公开问答。')}</div>`;
+  }
+  return `<div class="ctxEvents"><div class="ctxEventList" data-ctx-scroll="events">${all}</div><div class="ctxEventInfo">${pair}${results}</div></div>`;
+ }
+ function recent(c){
+  const recent=c.recent;
+  if(!recent)return empty('暂无公开记录。');
+  const note=(recent.since?'自 '+dateTime(recent.since)+' 最近一次压缩结束以来':'从线程开始至今')+
+   (recent.truncated?'，仅列出最近 30 条':'')+'。这里只展示可见问答，不代表模型完整输入。';
+  return `<div class="ctxRecents"><p class="ctxNote">${note}</p>
+   <div class="ctxMessages" data-ctx-scroll="recent">${messages(recent.items,'recent')||empty('这段时间没有新增的公开提问或答复。')}</div></div>`;
+ }
+
+ function comparison(c,s){
+  const {questions=[],plans=[],groups=[],childPlans=[]}=c.comparison||{};
+  const exact=plans.filter(p=>p.kind==='requirements').reverse();
+  const publicWork=plans.filter(p=>p.kind!=='requirements');
+  const options=[['draft','助手整理稿',exact.length],['local','本地提取',groups.length],['plan','公开计划与进展',publicWork.length],['child','子代理记录',childPlans.length]].filter(x=>x[2]);
+  const mode=options.find(x=>x[0]===s.source)?.[0]||options[0]?.[0]||'local';
+  const tools=options.map(([id,name])=>button('ctxSource',id,name,id===mode)).join('');
+  const original=questions.map((q,i)=>`<article class="ctxOriginal ${s.question===i+1?'isSource':''}" data-number="${i+1}"><div class="ctxMessageMeta">
+    <span class="ctxYou">${i?'追问 '+i:'首问'}</span><time>${dateTime(q.at)}</time>${q.attachments?'<small>'+int(q.attachments)+' 个附件</small>':''}</div>
+    ${paragraph(q.text,'q'+i,460)}</article>`).join('');
+  const drafts=mode==='child'?childPlans:mode==='draft'?exact:publicWork;
+  const organized=groups.map(g=>`<div class="ctxGroup"><h4>${esc(g.label)}</h4>${g.items.map(item=>`<div class="ctxClause"><div>${esc(item.text)}</div>
+    <div>${item.sources.map(k=>button('ctxLocate',k,k===1?'首问':'追问 '+(k-1),s.question===k,'ctxCitation')).join('')}</div></div>`).join('')}</div>`).join('');
+  const records=drafts.map((p,i)=>`<article class="ctxDraft"><div class="ctxMessageMeta"><span class="ctxReply">${p.kind==='requirements'?'公开需求整理':p.kind==='plan'?'公开计划':'公开进展'}</span><time>${dateTime(p.at)}</time></div>
+    ${paragraph(p.text,'draft'+mode+i,850)}</article>`).join('');
+  const hint=mode==='draft'?'从本轮助手明确标注「需求整理」的公开消息中提取。':
+   mode==='local'?(exact.length?'':'本轮未找到助手公开整理稿。')+'按原话分类、去重，点击来源可定位到首问或追问。':
+   mode==='child'?'这里是该子代理在本轮公开发布的内容，左侧为主对话中的原始提问。':'这里是本轮已发布的计划和进展，供核对执行方向。';
+  return `<div class="ctxCompare"><div class="ctxOriginals">
+   <div class="ctxSectionHead"><h3>你的原始提问 <small>${questions.length}</small></h3><span class="muted">所选轮次 · 主对话</span></div>
+   <div class="ctxCompareScroll" data-ctx-scroll="questions">${original||empty('本轮未记录可见提问。')}</div></div>
+   <div class="ctxResults"><div class="ctxSectionHead"><h3>需求对照</h3><div class="ctxPicks">${tools}</div></div>
+   <p class="ctxNote">${hint}</p>
+   <div class="ctxCompareScroll" data-ctx-scroll="draft${mode}">${(mode==='local'?organized:records)||empty('没有可用的需求记录。')}</div></div></div>`;
+ }
+ function renderView(d){
+  const c=d.context,s=ui();
+  if(!c)return '<div class="panel ctxBlank">正在读取本机上下文记录…</div>';
+  const a=c.agents.find(p=>p.id===c.owner);
+  if(!a)return empty('无法读取这个线程。');
+  if(s.turn!==d.run.tid){
+   s.turn=d.run.tid;s.source='';s.question=0;s.fold.clear();
+  }
+  s.owner=c.owner;
+  if(s.event&&!c.events.some(e=>e.start===s.event))s.event=0;
+  const tab=s.tab||(a.count?'compression':'compare');
+  const choices=[['compression','压缩对照',a.count],['compare','提问与需求',c.comparison?.questions?.length],['recent','近期问答',c.recent?.items?.length]];
+  const tabs=choices.map(([id,title,count])=>button('ctxTab',id,title+(count?`<small>${count}</small>`:''),tab===id)).join('');
+  return `<div class="ctxLayout" data-owner="${esc(c.owner)}" data-turn="${esc(d.run.tid)}">
+   ${agentList(c)}<div class="ctxContent">${overview(c,a)}
+   <section class="panel ctxBottom"><div class="ctxTabs">${tabs}</div>
+   ${tab==='compare'?comparison(c,s):tab==='recent'?recent(c):compression(c,s)}</section></div></div>`;
+ }
+ function capture(node){
+  const el=node.querySelector('.ctxLayout');
+  if(!el)return null;
+  const scroll=new Map();
+  for(const item of el.querySelectorAll('[data-ctx-scroll]')){
+   scroll.set(item.dataset.ctxScroll,[item.scrollTop,item.scrollLeft]);
+  }
+  return {owner:el.dataset.owner,turn:el.dataset.turn,scroll};
+ }
+ function mount(node,saved){
+  const el=node.querySelector('.ctxLayout');
+  if(!el||el._ready)return;
+  el._ready=true;
+  ContextChart.mount(el);
+  if(saved){
+   for(const item of el.querySelectorAll('[data-ctx-scroll]')){
+    if(item.dataset.ctxScroll!=='roster'&&(saved.owner!==el.dataset.owner||saved.turn!==el.dataset.turn))continue;
+    const pos=saved.scroll.get(item.dataset.ctxScroll);
+    if(pos){item.scrollTop=pos[0];item.scrollLeft=pos[1]}
+   }
+  }
+  const roster=el.querySelector('.ctxPeople'), pick=roster.querySelector('[aria-pressed=true]');
+  if(pick&&(!saved||saved.owner!==el.dataset.owner)){
+   const r=roster.getBoundingClientRect(),p=pick.getBoundingClientRect();
+   if(p.left<r.left||p.right>r.right)roster.scrollLeft+=p.left-r.left;
+   if(p.top<r.top||p.bottom>r.bottom)roster.scrollTop+=p.top-r.top;
+  }
+ }
+ function action(name,id,buttonEl){
+  const s=ui();
+  switch(name){
+   case 'ctxAgent':
+    if(s.owner===id)return;
+    s.owner=id;s.event=0;s.filter='all';s.fold.clear();s.source='';s.question=0;
+    return sync();
+   case 'ctxEvent':{
+    s.event=Number(id);s.tab='compression';s.filter='all';s.fold.clear();
+    const fromPlot=buttonEl.closest('.ctxChart');
+    return sync().then(()=>{
+     if(view!=='context'||s.event!==Number(id))return;
+     const choice=$('.ctxStamp[aria-pressed=true]');
+     if(choice){
+      const list=choice.parentNode;
+      list.scrollTop+=choice.getBoundingClientRect().top-list.getBoundingClientRect().top-5;
+      list.scrollLeft+=choice.getBoundingClientRect().left-list.getBoundingClientRect().left-5;
+     }
+     if(fromPlot)$('.ctxBottom')?.scrollIntoView({block:'nearest'});
+    });
+   }
+   case 'ctxTab':s.tab=id;break;
+   case 'ctxFilter':s.filter=id;break;
+   case 'ctxSource':s.source=id;s.question=0;break;
+   case 'ctxFold':if(s.fold.has(id))s.fold.delete(id);else s.fold.add(id);break;
+   case 'ctxLocate':
+    s.question=Number(id);s.fold.add('q'+(s.question-1));render();
+    $('.ctxOriginal.isSource')?.scrollIntoView({block:'nearest'});return;
+   default:return;
+  }
+  render();
+ }
+ return {render:renderView,request,capture,mount,action};
+})();
 // The live desk, event player and review all use one selected turn.
 let view='flow', feed='key', frozen=null, cursor=0, player=null, speed=2, chart='count';
 let reference=null, comparison='', compareMessage='', pending=0, showRows=12;
-const views={flow:'提问流转',work:'工作现场',replay:'工作回看',review:'优化复盘',logs:'明细记录'};
+const views={flow:'提问流转',work:'工作现场',context:'上下文透视',replay:'工作回看',review:'优化复盘',logs:'明细记录'};
 const ico=(name)=>{
  if(name==='flow')return graphIcon('flow');
  const paths={
   work:'M2 12h4l3-8 5 16 3-8h5',
+  context:'M3 4h18v16H3z M3 9h18 M7 15h2l2-3 2 5 2-3h2',
   replay:'M4 4v6h6 M4 10a9 9 0 1 1 2 8 M11 8v8l6-4z',
   review:'M4 20V4 M4 20h16 M8 15v-4 M13 15V6 M18 15V9',
   logs:'M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1',
@@ -1101,6 +1524,7 @@ function detail(d){
  if(view==='flow')return flowScreen(d);
  if(view==='replay'&&frozen?.run.tid!==d.run.tid)freezeTurn();
  const nav='<div class="mapShell deskTitle">'+turnHeading(view==='replay'?frozen:d)+'</div>';
+ if(view==='context')return nav+ContextView.render(d);
  if(view==='replay')return nav+playback();
  if(view==='review')return nav+review(d);
  if(view==='logs')return nav+lanes(d)+activity(d);
@@ -1259,6 +1683,7 @@ function changeView(next){
  stopPlay();view=next;selected='';filter='all';scope='';feed='key';limit=65;showRows=12;
  if(next==='replay')freezeTurn();else frozen=null;
  render();if(next==='replay')seek();
+ if(next==='context')sync();
 }
 function showLogs(tab,person='',tool=''){
  changeView('logs');filter=tab;selected=person;scope=tool;render();
@@ -1302,7 +1727,7 @@ document.addEventListener('change',e=>{
  if(e.target.id==='comparison'){e.target.blur();compareTo(e.target.value)}
 });
 const evidence=document.createElement('dialog');evidence.id='evidence';document.body.appendChild(evidence);
-if(ids(params.get('turn')||'').length===1){page=params.get('turn');if(['work','review','logs'].includes(params.get('view')))view=params.get('view')}
+if(ids(params.get('turn')||'').length===1){page=params.get('turn');if(['work','context','review','logs'].includes(params.get('view')))view=params.get('view')}
 sync();
 // Local downloads only. Capture the selected turn when the dialog opens so
 // a live poll or a new round cannot silently change the document being saved.

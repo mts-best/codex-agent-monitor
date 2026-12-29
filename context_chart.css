@@ -1,0 +1,59 @@
+/* Context chart uses its own width, also when the agent drawer is open. */
+.ctxChart{container-type:inline-size;min-width:0;font-size:12px;color:var(--ink2);font-variant-numeric:tabular-nums}
+.ctxChartBlank{min-height:170px;display:grid;place-items:center;text-align:center;color:var(--hint)}
+.ctxChartTop,.ctxChartKeys,.ctxChartKeys span,.ctxChartRead,.ctxChartModes{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ctxChartTop,.ctxChartRead{justify-content:space-between}
+.ctxChartKeys{gap:6px 17px;font-size:11.5px}
+.ctxChartKeys span{gap:7px}
+.ctxChartKeys span:before{content:"";display:inline-block;height:3px;width:16px;border-radius:4px;background:var(--mint);box-shadow:0 0 9px #73ecd826}
+.ctxChartKeys .ctxChartKeyMark:before{background:#ffb86d;width:8px;height:8px;transform:rotate(45deg);border-radius:2px}
+.ctxChartModes{gap:2px;border-radius:8px;padding:2px;background:#071523;line-height:1}
+.ctxChartModes button{padding:6px 10px;border-radius:6px;color:var(--hint);font-size:11.5px}
+.ctxChartModes button[aria-pressed=true]{background:#193a47;color:var(--mint);font-weight:600}
+.ctxChartModes button:hover{color:var(--mint)}
+.ctxChartArea{height:126px;position:relative;margin:39px 10px 28px 47px}
+.ctxChart:not(:has(.ctxChartMarks>*)) .ctxChartArea{margin-top:20px}
+.ctxChartFixed{margin-right:53px}
+.ctxChartGraph,.ctxChartProbe,.ctxChartMarks{position:absolute;inset:0}
+.ctxChartGraph{font-size:11px;color:var(--hint);line-height:1.25}
+.ctxChartGraph svg{position:absolute;inset:0;overflow:visible}
+.ctxChartTick{position:absolute;left:0;width:100%;border-top:1px dashed #294158}
+.ctxChartTick:nth-last-of-type(1){border-top-style:solid}
+.ctxChartTick span{position:absolute;right:calc(100% + 9px);transform:translateY(-55%)}
+.ctxChartTick span+span{left:calc(100% + 9px);right:auto}
+.ctxChartTime{position:absolute;top:calc(100% + 8px);white-space:nowrap}
+.ctxChartLine,.ctxChartCut{stroke:var(--mint);stroke-width:2;stroke-linejoin:round;stroke-linecap:round;fill:none}
+.ctxChartCut{stroke:#ffb86d;stroke-width:1;stroke-dasharray:3 4;opacity:.64}
+.ctxChartCutOn{stroke-width:1.5;opacity:1}
+.ctxChartDot,.ctxChartEstimate{fill:var(--mint);stroke:var(--surface);stroke-width:1.3}
+.ctxChartEstimate{fill:#0a2436;stroke:var(--mint);stroke-width:1.8}
+.ctxChartMarks{bottom:auto;height:23px;top:-34px;pointer-events:none}
+.ctxChartMarks>div,.ctxChartMarks details{position:absolute;top:0;width:0;pointer-events:auto}
+.ctxChartMarks button,.ctxChartMarks summary{display:block;white-space:nowrap;border:1px solid #77573c;border-radius:6px;background:#332922;color:#ffc68a;cursor:pointer;text-align:center;padding:2px 6px;font-size:11px;line-height:16px;list-style:none;min-width:31px;width:max-content;transform:translateX(-50%)}
+.ctxChartMarks button[aria-pressed=true],.ctxChartMarks .ctxChartGroupOn,.ctxChartMarks summary:hover,.ctxChartMarks button:hover{color:#34200e;background:#ffbc77;border-color:#ffbc77;font-weight:650}
+.ctxChartMarks details[open]{z-index:2}
+.ctxChartMarks details>div{position:absolute;top:26px;width:180px;max-height:128px;overflow:auto;scrollbar-width:thin;border:1px solid #496079;background:#112136;border-radius:9px;padding:5px;box-shadow:0 8px 25px #02070f99}
+.ctxChartMarks details button{width:100%;transform:none;background:none;padding:5px;border:0;text-align:left;color:var(--ink2)}
+.ctxChartProbe{cursor:crosshair;touch-action:pan-y pinch-zoom;outline-offset:5px}
+.ctxChartProbe:focus-visible{outline:1px solid var(--mint)}
+.ctxChartGuide{position:absolute;top:0;height:100%;border-left:1px dashed #b4fff3;pointer-events:none}
+.ctxChartGuide i{position:absolute;left:-.5px;width:10px;height:10px;background:#c6fff4;border-radius:50%;border:2px solid #104152;box-shadow:0 0 0 5px #7cffe326;transform:translate(-50%,-50%)}
+.ctxChartGuide time{position:absolute;white-space:nowrap;padding:3px 7px;border-radius:5px;background:#103340;border:1px solid #2a656b;box-shadow:0 3px 8px #03091666;color:#d9fff8;font-size:11px}
+.ctxChartRead{padding-top:5px;gap:2px 12px;color:var(--hint);font-size:11.5px}
+.ctxChartRead span+span{color:var(--ink2)}
+.ctxChartRead b{color:var(--mint);font-weight:650}
+@container (max-width:500px){
+ .ctxChartFixed{margin-right:10px}
+ .ctxChartTick span+span{display:none}
+ .ctxChartRead{align-items:flex-start;flex-direction:column}
+}
+@container (max-width:330px){
+ .ctxChartKeys{gap:5px 10px;font-size:11px}
+ .ctxChartModes button{padding:6px 7px;font-size:11px}
+ .ctxChartGraph{font-size:10px}
+ .ctxChartArea{margin-left:39px}
+ .ctxChartGuide time{font-size:10px;padding:3px 4px}
+}
+@container (max-width:260px){
+ .ctxChartGuide time{display:none}
+}

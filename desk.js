@@ -1,11 +1,12 @@
 // The live desk, event player and review all use one selected turn.
 let view='flow', feed='key', frozen=null, cursor=0, player=null, speed=2, chart='count';
 let reference=null, comparison='', compareMessage='', pending=0, showRows=12;
-const views={flow:'提问流转',work:'工作现场',replay:'工作回看',review:'优化复盘',logs:'明细记录'};
+const views={flow:'提问流转',work:'工作现场',context:'上下文透视',replay:'工作回看',review:'优化复盘',logs:'明细记录'};
 const ico=(name)=>{
  if(name==='flow')return graphIcon('flow');
  const paths={
   work:'M2 12h4l3-8 5 16 3-8h5',
+  context:'M3 4h18v16H3z M3 9h18 M7 15h2l2-3 2 5 2-3h2',
   replay:'M4 4v6h6 M4 10a9 9 0 1 1 2 8 M11 8v8l6-4z',
   review:'M4 20V4 M4 20h16 M8 15v-4 M13 15V6 M18 15V9',
   logs:'M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1',
@@ -90,6 +91,7 @@ function detail(d){
  if(view==='flow')return flowScreen(d);
  if(view==='replay'&&frozen?.run.tid!==d.run.tid)freezeTurn();
  const nav='<div class="mapShell deskTitle">'+turnHeading(view==='replay'?frozen:d)+'</div>';
+ if(view==='context')return nav+ContextView.render(d);
  if(view==='replay')return nav+playback();
  if(view==='review')return nav+review(d);
  if(view==='logs')return nav+lanes(d)+activity(d);
@@ -248,6 +250,7 @@ function changeView(next){
  stopPlay();view=next;selected='';filter='all';scope='';feed='key';limit=65;showRows=12;
  if(next==='replay')freezeTurn();else frozen=null;
  render();if(next==='replay')seek();
+ if(next==='context')sync();
 }
 function showLogs(tab,person='',tool=''){
  changeView('logs');filter=tab;selected=person;scope=tool;render();
@@ -291,5 +294,5 @@ document.addEventListener('change',e=>{
  if(e.target.id==='comparison'){e.target.blur();compareTo(e.target.value)}
 });
 const evidence=document.createElement('dialog');evidence.id='evidence';document.body.appendChild(evidence);
-if(ids(params.get('turn')||'').length===1){page=params.get('turn');if(['work','review','logs'].includes(params.get('view')))view=params.get('view')}
+if(ids(params.get('turn')||'').length===1){page=params.get('turn');if(['work','context','review','logs'].includes(params.get('view')))view=params.get('view')}
 sync();

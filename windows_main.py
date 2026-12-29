@@ -36,7 +36,8 @@ class Desktop:
 def main():
     # A second launch only signals the first one. No key or URL is written to disk.
     home = os.path.normcase(str(board.HOME.resolve()))
-    name = "Local\\CodexAgentMonitor-" + sha256(home.encode("utf-8")).hexdigest()[:24]
+    # An older EXE may be running with an incompatible page and API.
+    name = "Local\\CodexAgentMonitor-0.2.0-" + sha256(home.encode("utf-8")).hexdigest()[:24]
     ctypes.set_last_error(0)
     event = kernel.CreateEventW(None, False, False, name)
     already_running = ctypes.get_last_error() == 183  # ERROR_ALREADY_EXISTS
