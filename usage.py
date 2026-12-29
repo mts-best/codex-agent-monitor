@@ -82,12 +82,28 @@ def project(path,owner,turn,start,stop,revision):
             if quota is not None: break
     return usage,quota,cumulative
 
+def session_path(home, raw):
+    # Validate the lexical scope before resolving paths supplied by an index.
+    # A stale database can refer to a previous computer or a network share.
+    path=Path(str(raw or '').removeprefix('\\\\?\\'))
+    root=(home/'sessions').absolute()
+    if not path.is_absolute():
+        path=home/path
+    if path.suffix!='.jsonl' or '..' in path.parts or not path.is_relative_to(root):
+        return None
+    current=root
+    for part in ('',*path.relative_to(root).parts):
+        current=current/part
+        if current.is_symlink() or getattr(current,'is_junction',lambda:False)():
+            return None
+    return path if path.is_file() else None
+
 def read(home,meta,turn,extended=False):
     empty=(None,None,None) if extended else (None,None)
     if 'rollout_path' not in meta.keys() or 'rollout_byte_offset' not in turn.keys(): return empty
     try:
-        path=Path(str(meta['rollout_path']).removeprefix('\\\\?\\')).resolve()
-        if not path.is_relative_to((home/'sessions').resolve()) or path.suffix!='.jsonl': return empty
+        path=session_path(home,meta['rollout_path'])
+        if path is None: return empty
         stat=path.stat()
         a=turn['rollout_byte_offset'] or 0
         b=min(turn['rollout_end_byte_offset'] or stat.st_size,stat.st_size)

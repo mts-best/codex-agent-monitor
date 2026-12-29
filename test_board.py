@@ -25,7 +25,8 @@ class LaunchTests(unittest.TestCase):
     def test_second_launch_signals_first_without_creating_another_server(self):
         import windows_main
         with tempfile.TemporaryDirectory() as temp, patch.object(board,'HOME',Path(temp)):
-            def first_launch(*,desktop):
+            def first_launch(*,desktop,home):
+                self.assertEqual(home,Path(temp))
                 self.assertFalse(desktop.reopen_requested())
                 windows_main.main()
                 self.assertTrue(desktop.reopen_requested())

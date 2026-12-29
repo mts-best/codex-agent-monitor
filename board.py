@@ -14,20 +14,24 @@ import webbrowser
 import usage
 import prompts
 import context_view
+import db_sources
+import folder_picker
+import rollout_index
+import source_search
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
 HERE = Path(__file__).resolve().parent
-HOME = Path(os.getenv("CODEX_HOME") or Path.home() / ".codex")
+HOME = Path(os.getenv("CODEX_HOME") or Path.home() / ".codex").expanduser().absolute()
 LABELS_FILE = HERE / 'labels.json'
 LABELS = json.loads(LABELS_FILE.read_text(encoding='utf-8-sig')) if LABELS_FILE.is_file() else {}
 TOOLS = {'commandExecution':'执行命令','webSearch':'检索网页','imageView':'查看图片',
          'fileChange':'修改文件','mcpToolCall':'调用外部工具','dynamicToolCall':'运行工具',
          'imageGeneration':'生成图片','plan':'更新计划','terminalInteraction':'终端交互'}
 ALLOWED = [*TOOLS, 'agentMessage', 'subAgentActivity']
-STATES = {'completed':'done','inProgress':'live','running':'live','failed':'failed',
+STATES = {'completed':'done','inProgress':'live','running':'live','failed':'failed','unknown':'unknown',
           'interrupted':'stopped','cancelled':'stopped','canceled':'stopped','declined':'stopped'}
 MASKS = [
     (r'(?i)(#key=)[\w-]{10,}', r'\1[已隐藏]'),
@@ -51,28 +55,179 @@ def readonly(file):
     connection.execute('BEGIN')
     return connection
 
+def read_error(home: Path, exc: sqlite3.Error | OSError) -> dict:
+    """Describe local failures without sending paths, SQL or raw exceptions to the page."""
+    def result(code, text):
+        return dict(code=code, error=text)
+
+    message = str(exc).lower()
+    sqlite_code = (getattr(exc, 'sqlite_errorcode', 0) or 0) & 255
+    if sqlite_code in (5, 6) or 'database is locked' in message or 'database is busy' in message:
+        return result('busy', 'Codex 数据库正忙。请稍候，看板会自动恢复同步。')
+    denied = result('permission', '当前账号无权读取 Codex 数据。请用运行 Codex 的同一个系统用户启动看板，并检查目录读取权限。')
+    if isinstance(exc, PermissionError) or sqlite_code in (3, 8, 23):
+        return denied
+    try:
+        names = {p.name.lower() for p in home.iterdir() if p.name.lower().endswith('.sqlite')}
+        sessions = (home/'sessions').is_dir()
+    except (FileNotFoundError, NotADirectoryError):
+        names, sessions = set(), False
+    except PermissionError:
+        return denied
+    except OSError:
+        return result('directory', '当前 Codex 数据目录不可读。请检查目录是否可用以及 CODEX_HOME 设置。')
+    missing = [name for name in ('state_5.sqlite', 'thread_history_1.sqlite')
+               if not any(re.fullmatch(name.rsplit('_',1)[0]+r'(?:_[0-9]+)?\.sqlite',x) for x in names)]
+    if missing:
+        location = ('当前用户的 .codex 目录' if home == Path.home()/'.codex' else
+                    'CODEX_HOME 指定的目录' if os.getenv('CODEX_HOME') and home == HOME else '所选数据目录')
+        detail = location + '缺少对应数据库（例如 ' + '、'.join(missing) + '）。'
+        if any(re.fullmatch(r'(state|thread_history)_[0-9]+\.sqlite',x)
+               and x not in ('state_5.sqlite','thread_history_1.sqlite') for x in names):
+            return result('version',detail+'检测到其他版本，未找到可用的数据库组合。')
+        if sessions:
+            detail += '已发现 sessions 目录。'
+        return result('missing', detail + '请确认数据目录和当前系统用户。')
+    if any(key in message for key in ('no such table', 'no such column', 'no such function')):
+        return result('schema', '已找到数据库，但表、字段或查询功能与看板不兼容。请核对 Codex 客户端及看板版本。')
+    if sqlite_code in (11, 26) or 'malformed' in message:
+        return result('format', '本地记录格式异常。请先检查 Codex 能否正常打开本机对话，保留原始数据。')
+    if sqlite_code == 14 or 'unable to open database file' in message:
+        return result('open', '已找到数据库，但无法打开。请确认 Codex 已启动，并检查当前用户对该目录和数据库辅助文件的读取权限。')
+    return result('read', '本机记录读取失败。请检查 Codex 客户端、磁盘和数据目录是否可用。')
+
 def now_ms():
     return time.time_ns()//1_000_000
 
+def _database_homes(home):
+    """Honor an explicit SQLite location but resolve session logs under CODEX_HOME."""
+    if home == HOME:
+        location = os.getenv('CODEX_SQLITE_HOME')
+        if not location:
+            try:
+                import tomllib
+                with (home/'config.toml').open('rb') as config:
+                    location = tomllib.load(config).get('sqlite_home')
+            except (ImportError,OSError,ValueError):
+                pass
+        if isinstance(location,str) and location and not location.replace('/','\\').startswith('\\\\'):
+            try:
+                candidate = folder_picker.normalize(home/Path(location).expanduser())
+                if candidate != home:
+                    yield candidate
+            except (folder_picker.PickerError,RuntimeError):
+                pass
+    yield home
+
+
+class SourceError(Exception):
+    def __init__(self, info):
+        super().__init__(info['error'])
+        self.info = info
+
+
 class Reader:
     def __init__(self, home):
-        self.home = home
+        self.home = Path(home)
         self.lock = threading.Lock()
         self.prompt_cache = {}
+        self.index = None
+        self.last_source = None
+        self.active_database = None
+        self.wsl = folder_picker.is_wsl(home)
+        self.databases = [] if self.wsl else list(_database_homes(self.home))
+
+    def _select(self, key):
+        self.active_database = None if key=='jsonl' else key[0]
+        if key != self.last_source:
+            self.prompt_cache.clear()
+            self.last_source = key
+
+    def _read(self, operation, logs=False):
+        # Keep the sources separate. Do not merge counts, turns or history from
+        # two different snapshots. Recheck SQLite every poll after a fallback.
+        with self.lock:
+            location = 'WSL' if self.wsl else ('默认目录' if self.home == Path.home()/'.codex'
+                       else 'CODEX_HOME' if self.home == HOME and os.getenv('CODEX_HOME') else '自选目录')
+            issue = empty = None
+            if not logs and not self.wsl:
+                for directory in self.databases:
+                    try:
+                        with closing(db_sources.open_pairs(directory)) as pairs:
+                            for db, log, info in pairs:
+                                self._select((directory,info['state'],info['history']))
+                                try:
+                                    runs=self.catalog(db,log)
+                                    source=dict(info, mode='sqlite', location=location, separate=directory!=self.home)
+                                    if not runs:
+                                        empty=source
+                                        continue
+                                    result=operation(db,log,runs)
+                                    result['source']=source
+                                    return result
+                                except (sqlite3.Error,OSError) as exc:
+                                    issue=read_error(directory,exc)
+                                except (TypeError,ValueError,OverflowError):
+                                    issue=dict(code='format',error='数据库中的记录格式不兼容。')
+                    except db_sources.Incompatible:
+                        issue=dict(code='schema',error='数据库结构或对话归属不兼容，无法安全关联记录。')
+                    except (sqlite3.Error,OSError) as exc:
+                        issue=read_error(directory,exc)
+            if logs:
+                issue=dict(code='forced',error='已手动选择仅使用 JSONL。')
+            elif self.wsl:
+                issue=dict(code='wsl',error='跨 WSL 文件系统直接读取会话日志，避免对共享文件执行 SQLite 锁操作。')
+            elif empty:
+                issue=dict(code='empty',error='数据库中暂无可见对话。')
+            elif not issue:
+                issue=read_error(self.home,FileNotFoundError())
+            self._select('jsonl')
+            if self.index is None:
+                self.index=rollout_index.Index(self.home,clean)
+            try:
+                status=self.index.refresh()
+            except (FileNotFoundError,NotADirectoryError):
+                self.index.db.close()
+                self.index=None
+                if empty:
+                    result=operation(None,None,[])
+                    result['source']=empty
+                    return result
+                reason='' if logs else issue['error']+' '
+                raise SourceError(dict(code=issue['code'],error=reason+'未找到 sessions 日志目录。请在本机 Codex 完成一次对话，或点击「数据源」选择目录。')) from None
+            except OSError as exc:
+                raise SourceError(dict(code='logs',error='无法读取 sessions 目录。请检查当前用户的读取权限或重新选择数据源。')) from exc
+            db=self.index.db
+            runs=self.catalog(db,db)
+            if not runs and not status['indexing']:
+                if not status['files'] and empty:
+                    result=operation(db,db,[])
+                    result['source']=empty
+                    return result
+                reason='' if logs else issue['error']+' '
+                if not status['files'] and status.get('compressed'):
+                    message='仅发现 .zst 压缩日志，目前支持未压缩的 JSONL 文件。'
+                elif not status['files']:
+                    message='未发现 sessions 下的 JSONL 记录。'
+                elif status.get('unreadable'):
+                    message='部分 JSONL 文件不可读，未找到可显示的对话。请检查目录读取权限。'
+                else:
+                    message='已发现 JSONL 文件，尚无可识别的主对话。'
+                raise SourceError(dict(code=issue['code'],error=reason+message+' 请在本机 Codex 完成一次对话，或点击「数据源」选择目录。'))
+            result=operation(db,db,runs)
+            result['source']=dict(status,mode='jsonl',location=location,reason=issue['code'],note=issue['error'])
+            return result
 
     def catalog(self, db, log):
-        cols={r[1] for r in db.execute('PRAGMA table_info(threads)')}
-        where=("t.thread_source in ('user','agent_created_thread')" if 'thread_source' in cols
-               else "t.agent_path IS NULL")
-        heads=db.execute(f"""SELECT t.id,t.name,t.cwd,t.updated_at
-                FROM threads t WHERE t.archived=0 AND {where}
-                AND NOT EXISTS (SELECT 1 FROM thread_spawn_edges e WHERE e.child_thread_id=t.id)
-                ORDER BY t.updated_at DESC LIMIT 500""")
+        heads=db_sources.heads(db)
         runs=[]
         for h in heads:
             rows=log.execute("""SELECT turn_id,started_at,completed_at,status
                     FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 24""",(h['id'],))
             for i,t in enumerate(rows):
+                if (not isinstance(h['id'],str) or not isinstance(t['turn_id'],str)
+                    or not isinstance(t['started_at'],(int,float))):
+                    raise db_sources.Incompatible('unrecognized thread or turn')
                 label=LABELS.get(h['id'],{}).get(t['turn_id'],{})
                 state=STATES.get(t['status'],'unknown')
                 if state=='live' and (i>0 or now_ms()-max(h['updated_at'] or 0,t['started_at'] or 0)*1000>900000):
@@ -86,9 +241,7 @@ class Reader:
         return runs
 
     def get(self, tid=''):
-        with self.lock, closing(readonly(self.home/'state_5.sqlite')) as db, \
-                closing(readonly(self.home/'thread_history_1.sqlite')) as log:
-            runs=self.catalog(db,log)
+        def read(db,log,runs):
             if not runs:
                 return dict(runs=[],now=now_ms())
             run=next((r for r in runs if r['tid']==tid),None) if tid else runs[0]
@@ -96,11 +249,10 @@ class Reader:
                 raise LookupError('当前轮次不在列表中，请重新选择。')
             result = self.details(db,log,run)
             return dict(now=now_ms(),runs=runs,run=run,**result)
+        return self._read(read)
 
-    def watch(self, selected, pinned, auto, *, context='', compression=0):
-        with self.lock, closing(readonly(self.home/'state_5.sqlite')) as db, \
-                closing(readonly(self.home/'thread_history_1.sqlite')) as log:
-            runs=self.catalog(db,log)
+    def watch(self, selected, pinned, auto, *, context='', compression=0, logs=False):
+        def read(db,log,runs):
             available={r['tid']:r for r in runs}
             latest={r['sid']:r for r in runs if r['latest']}
             picks=[latest[x] for x in dict.fromkeys(pinned) if x in latest][:20]
@@ -153,6 +305,8 @@ class Reader:
             return dict(now=now,runs=visible,boards=boards,quota=usage.current_quota(quotas,now),
                         detail=dict(run=available[selected],**full) if selected else None)
 
+        return self._read(read, logs)
+
     def details(self, db, log, run, brief=False):
         sid,tid=run['sid'],run['tid']
         label=LABELS.get(sid,{}).get(tid,{})
@@ -182,7 +336,10 @@ class Reader:
             p=people[owner]=dict(id=owner, parent=x['parent_thread_id'], name='主代理' if owner==sid else clean(name,60),
                 alias=clean(x['agent_nickname'],40),note=clean(label.get(name),80), spans=[])
             for period in periods:
-                counts,quota,cumulative=usage.read(self.home,x,period,extended=True)
+                if log is db and 'monitor_stats' in period.keys():
+                    counts,quota,cumulative=json.loads(period['monitor_stats'])
+                else:
+                    counts,quota,cumulative=usage.read(self.home,x,period,extended=True)
                 if cumulative is not None:
                     totals[owner]=max(totals.get(owner,0),cumulative)
                 if quota: quotas.append(quota)
@@ -276,20 +433,71 @@ class Handler(BaseHTTPRequestHandler):
         try: self.wfile.write(body)
         except (ConnectionError,OSError): pass
 
-    def do_GET(self):
+    def same_origin(self):
         host=f'127.0.0.1:{self.server.server_port}'
-        if self.headers.get('Host')!=host or self.headers.get('Origin', 'http://'+host)!='http://'+host:
+        return self.headers.get('Host')==host and self.headers.get('Origin','http://'+host)=='http://'+host
+
+    def authorized(self):
+        return secrets.compare_digest(self.headers.get('X-Board-Key','').encode(),self.server.key.encode())
+
+    def do_POST(self):
+        # Browser input selects an action, never a filesystem path or a command.
+        if not self.same_origin() or not self.authorized():
+            return self.send_data(403,{})
+        choices={f'/api/source/{name}':name for name in ('folder','wsl','discover','select')}
+        if self.path not in choices or self.headers.get('Content-Length','0')!='0':
+            return self.send_data(400,{'error':'请选择有效的数据源。'})
+        if not self.server.chooser.acquire(blocking=False):
+            return self.send_data(409,{'error':'请先完成已打开的目录选择。'})
+        try:
+            self.server.last_seen=time.monotonic()
+            action=choices[self.path]
+            if action=='discover':
+                matches,message=source_search.search(self.server.reader.home)
+                self.server.candidates={secrets.token_urlsafe(18):(path,label) for path,label in matches}
+                self.server.search_time=time.monotonic()
+                return self.send_data(200,dict(message=message,matches=[
+                    dict(id=key,path=str(path),summary=label)
+                    for key,(path,label) in self.server.candidates.items()]))
+            if action=='select':
+                entry=self.server.candidates.get(self.headers.get('X-Board-Candidate'))
+                if entry is None or time.monotonic()-self.server.search_time>300:
+                    return self.send_data(400,{'error':'候选目录已失效，请重新查找。'})
+                directory=folder_picker.normalize(entry[0])
+            else:
+                directory=folder_picker.choose(action)
+            if directory is None:
+                return self.send_data(200,{'cancelled':True})
+            code=self.server.register(directory)
+            return self.send_data(200,{'source':code})
+        except folder_picker.PickerError as exc:
+            return self.send_data(400,{'error':str(exc)})
+        except OSError:
+            return self.send_data(400,{'error':'数据目录不可用，请重新选择。'})
+        finally:
+            self.server.chooser.release()
+
+    def do_GET(self):
+        if not self.same_origin():
             return self.send_data(403,{})
         url=urlsplit(self.path)
         assets={'/':('index.html','text/html'),'/app.js':('app.js','text/javascript'),'/app.css':('app.css','text/css')}
         if url.path in assets:
             file,mime=assets[url.path]
             return self.send_data(200,(HERE/file).read_bytes(),mime+'; charset=utf-8')
-        if url.path!='/api/live':
+        if url.path not in ('/api/live','/api/source/location'):
             return self.send_data(404,{})
-        if not secrets.compare_digest(self.headers.get('X-Board-Key','').encode(),self.server.key.encode()):
+        if not self.authorized():
             return self.send_data(403,{'error':'此链接已失效，请重新打开看板程序，使用自动打开的新页面。'})
         self.server.last_seen=time.monotonic()
+        source=self.headers.get('X-Board-Source','')
+        reader=self.server.sources.get(source) if source else self.server.reader
+        if reader is None:
+            return self.send_data(409,{'error':'目录选择已失效，请在「数据源」重新选择或恢复启动目录。'})
+        if url.path=='/api/source/location':
+            # Only an explicit, authenticated reveal requests the local path.
+            return self.send_data(200,{'home':str(reader.home.absolute()),
+                'database':str(reader.active_database) if reader.active_database else None})
         params=parse_qs(url.query)
         tid=params.get('turn',[''])[0]
         pins=params.get('pins',[''])[0].split(',')[:20]
@@ -298,13 +506,36 @@ class Handler(BaseHTTPRequestHandler):
         when=params.get('compression',[''])[0]
         compression=int(when) if len(when)<=16 and when.isdecimal() else 0
         try:
-            self.send_data(200,self.server.reader.watch(tid,pins,auto,context=context,compression=compression))
-        except LookupError as exc:
-            self.send_data(404,{'error':str(exc)})
-        except (sqlite3.Error,OSError):
-            self.send_data(503,{'error':'暂时无法读取本机 Codex 数据库。请检查客户端版本和数据目录，正在重试。'})
+            response=reader.watch(tid,pins,auto,context=context,compression=compression,
+                                  logs=self.headers.get('X-Board-Logs')=='1')
+            self.send_data(200,response)
+        except SourceError as exc:
+            self.send_data(503,exc.info)
+        except LookupError:
+            self.send_data(404,{'error':'当前轮次不在列表中，请重新选择。'})
+        except (sqlite3.Error,OSError) as exc:
+            self.send_data(503,read_error(reader.home,exc))
 
 class LocalServer(ThreadingHTTPServer):
+    def __init__(self,*args,**kwargs):
+        self.chooser=threading.Lock()
+        self.candidates={}
+        self.search_time=0
+        self.sources={}
+        super().__init__(*args,**kwargs)
+
+    def register(self, directory):
+        if directory == self.reader.home:
+            return ''
+        code=next((k for k,x in self.sources.items() if x.home==directory),None)
+        if code:
+            return code
+        if len(self.sources)>=4:
+            self.sources.pop(next(iter(self.sources)))
+        code=secrets.token_urlsafe(18)
+        self.sources[code]=Reader(directory)
+        return code
+
     # On Windows HTTPServer's SO_REUSEADDR can split traffic (and access
     # keys) between two running boards. Claim one port or fall back to another.
     if os.name=='nt':

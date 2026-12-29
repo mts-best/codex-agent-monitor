@@ -4,7 +4,7 @@
 <body>
 <header><button class="small menu" data-action="menu" aria-label="打开会话列表">☰</button>
 <button class="brand" data-action="home"><svg viewBox="0 0 34 34" width="34" height="34" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#152f32"/><g stroke="#86f4d2" stroke-width="2" fill="none" stroke-linecap="round"><path d="M8 10h6l7 14h5M8 24h6l7-14h5M8 17h18"/></g><g fill="#fff"><circle cx="9" cy="10" r="2.3"/><circle cx="9" cy="24" r="2.3"/><circle cx="25" cy="17" r="2.3"/></g></svg>协作现场 <span>CODEX</span></button>
-<div class="topright"><span id="sync" role="status">正在连接本机</span><button class="small" data-action="refresh" title="立即同步" aria-label="立即同步">↻</button><button class="small help" data-action="help">使用说明</button></div></header>
+<div class="topright"><span id="sync" role="status">正在连接本机</span><button id="chooseSource" class="small" aria-label="数据源" title="选择数据源"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="5" rx="8.5" ry="3.2"/><path d="M3.5 5v14c0 4 17 4 17 0V5M3.5 12c0 4 17 4 17 0"/></svg><span>数据源</span><b id="sourceType"></b></button><button class="small" data-action="refresh" title="立即同步" aria-label="立即同步">↻</button><button class="small help" data-action="help">使用说明</button></div></header>
 <div class="layout">
 <aside id="side">
 <button id="home" class="home" data-action="home"><svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="1" y="1" width="6" height="6" rx="1"/><rect x="11" y="1" width="6" height="6" rx="1"/><rect x="1" y="11" width="6" height="6" rx="1"/><rect x="11" y="11" width="6" height="6" rx="1"/></svg>实时总览<span id="boardCount"></span></button>
@@ -14,6 +14,7 @@
 </aside>
 <main>
 <div id="notice" role="alert" hidden></div>
+<button id="sourceProgress" hidden></button>
 <div id="turnNav" class="mapShell" hidden>
 <div class="mapNav"><button class="goHome" data-action="home">← 实时总览</button><nav class="mapViews" aria-label="对话视图"></nav><button class="openSide" data-action="menu">切换对话　⌄</button></div>
 <div class="trip"><button class="railArrow" data-action="railPrev" aria-label="向前浏览轮次">‹</button><div class="turnRail" aria-label="对话轮次"></div><button class="railArrow" data-action="railNext" aria-label="向后浏览轮次">›</button></div>
@@ -32,8 +33,31 @@
 <label class="hideCopy"><input type="checkbox" id="hideCopy">隐藏标题和正文</label>
 <p id="privacyHint"></p><p id="fileHint" role="status"></p>
 </dialog>
+<dialog id="sourceDialog" aria-labelledby="sourceTitle">
+<div class="split"><h2 id="sourceTitle">数据源</h2><button class="small" id="sourceClose" aria-label="关闭数据源">×</button></div>
+<div class="sourceSummary">
+ <div class="split"><b id="sourceName">正在检测</b><span id="sourcePlace"></span></div>
+ <div id="sourceFiles"></div>
+ <p id="sourceReason"></p>
+ <button class="link" id="showLocation" aria-expanded="false">查看实际路径</button>
+ <div id="sourcePath" hidden></div>
+</div>
+<h3>读取方式</h3>
+<div id="sourceModes"><button data-read="auto">自动识别</button><button data-read="logs">仅用 JSONL</button></div>
+<p>自动识别会先检查数据库结构，无法读取时改用本地日志。日志可能缺少部分轮次、工具状态、子代理关系或用量。</p>
+<h3>选择本机目录</h3>
+<div id="sourceChoices">
+<button data-dir="folder"><b>选择文件夹</b><small>打开 .codex 或 sessions</small></button>
+<button data-dir="wsl"><b>选择 WSL 发行版</b><small>读取 Linux 用户的会话日志</small></button>
+<button data-dir="discover"><b>用 Everything 查找</b><small>查询本机索引，从候选目录中选择</small></button>
+</div>
+<div id="sourceMatches" hidden></div>
+<div class="split sourceFoot"><span>仅当前标签页生效</span><button class="link" id="sourceReset">恢复启动目录</button></div>
+<p id="sourceStatus" role="status" hidden></p>
+</dialog>
 <dialog id="info"><button class="close small" data-action="close" aria-label="关闭说明">×</button>
 <h2>怎么看这个页面</h2>
+<p><b>数据源</b>　右上角可查看实际使用的数据库版本、JSONL 索引进度和错误提示。自动识别会在数据库恢复可用后切回。Windows 上可以手动选择本机目录或 WSL 发行版，选择 WSL 可能启动相应发行版。看板不修改 Codex 的数据配置。</p>
 <p><b>切换对话</b>　点左上角菜单或「切换对话」打开会话列表。六个详情页共用顶部轮次条。切换视图时保留所选轮次，切换轮次时保留当前视图。当前标签页会记住每个对话的浏览位置，重新打开有新任务的对话时优先显示最新一轮。</p>
 <p><b>提问流转</b>　点击对话标题，从顶部选择一轮。点击首问或追问查看原文，点击代理、连线或答复查看工作记录。两个主代理图标表示同一线程的分派与汇合。虚线表示联络，连线数字是同类事件次数。工具图仅列前五项。</p>
 <p><b>子代理通信</b>　图下方按通信双方分组。箭头颜色对应发送方，数字表示该方向的记录数。点击箭头会高亮双方并显示记录。</p>

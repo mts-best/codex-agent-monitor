@@ -13,9 +13,9 @@ from bisect import bisect_left, bisect_right
 from collections import deque
 from datetime import datetime
 from functools import lru_cache
-from pathlib import Path
 
 import prompts
+from usage import session_path
 
 _TIME = re.compile(rb'"timestamp"\s*:\s*"([^"]{1,50})"')
 _COMPACT = re.compile(rb'^\s*\{\s*(?:(?:"timestamp"\s*:\s*"[^"]+"|"ordinal"\s*:\s*\d+)\s*,\s*)*'
@@ -109,8 +109,8 @@ def _cache(path, owner, base, floor):
 
 def _load(home, log, meta):
     owner = meta['id']
-    path = Path(str(meta.get('rollout_path') or '').removeprefix('\\\\?\\')).resolve()
-    if path.suffix != '.jsonl' or not path.is_relative_to((home/'sessions').resolve()) or not path.is_file():
+    path = session_path(home,meta.get('rollout_path'))
+    if path is None:
         return None, _Scan()
     try:
         offset = log.execute('SELECT MIN(rollout_byte_offset) FROM thread_turns WHERE thread_id=?',

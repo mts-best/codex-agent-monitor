@@ -599,3 +599,39 @@ html{scrollbar-gutter:stable}
 @container (max-width:260px){
  .ctxChartGuide time{display:none}
 }
+#chooseSource{gap:7px}
+#sourceType{font-size:10px;letter-spacing:.3px;color:#62e4c8}
+#chooseSource.caution #sourceType{color:#ffbe72}
+#sourceProgress{display:block;text-align:left;padding:9px 14px;border-radius:10px;color:#add7ef;background:#112b41;border:1px solid #234461;font-size:12px;margin:10px auto 14px;width:100%;max-width:1540px}
+#sourceProgress[hidden]{display:none}
+#sourceProgress:hover{border-color:#60c7c0}
+#sourceDialog{width:min(470px,94vw);padding:22px;color:var(--ink);background:#0d1b2e;border:1px solid #2a435b;border-radius:18px;max-height:90vh;overflow:auto;box-shadow:0 18px 60px #03091375}
+#sourceDialog::backdrop{background:#020915a8}
+#sourceDialog h2{font-size:20px;margin:0}
+#sourceDialog h3{font-size:14px;margin:18px 0 9px}
+#sourceDialog p,.sourceFoot{font-size:13px;color:#a4bad0;line-height:1.65;margin:10px 0 0}
+#sourceDialog .sourceSummary{margin:16px 0 20px;padding:15px;background:#122a39;border:1px solid #20515b;border-radius:12px}
+#sourceName{color:#74e5ce;font-size:15px}
+#sourcePlace{font-size:12px;color:#acd5d3}
+#sourceFiles{font:12px/1.6 Consolas,monospace;color:#ceedf4;margin-top:8px;overflow-wrap:anywhere}
+#sourceFiles:empty{display:none}
+#sourceModes,#sourceChoices{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#sourceDialog [data-read],#sourceDialog [data-dir]{padding:10px;border:1px solid #314861;border-radius:9px;background:#13263d;color:#d9e8f6;font-size:13px}
+#sourceDialog [aria-pressed=true]{color:#86f9e2;background:#123b3e;border-color:#23978a;font-weight:650}
+#sourceDialog [data-dir]{text-align:left;padding:14px}
+#sourceDialog [data-dir] small{display:block;font-size:12px;color:#a2bad1;margin-top:6px;line-height:1.55}
+#sourceDialog :is([data-dir],[data-read]):hover{border-color:#60d8bb}
+#sourceDialog button:disabled{opacity:.65;cursor:wait}
+#sourceDialog #sourceStatus{color:#ffd194}
+#sourceDialog #showLocation{margin-top:8px;font-size:12px}
+#sourcePath{white-space:pre-wrap;margin-top:8px;font:12px/1.65 Consolas,monospace;overflow-wrap:anywhere}
+#sourceDialog [data-dir=discover]{grid-column:1/-1}
+#sourceMatches{max-height:190px;overflow:auto;margin-top:8px}
+#sourceMatches button{width:100%;display:block;padding:10px;text-align:left;overflow-wrap:anywhere;border-bottom:1px solid #2a425a;color:#bed6ef;font-size:13px}
+#sourceMatches small{display:block;color:#83dcca;margin-top:3px}
+#sourceMatches button:hover{background:#173148}
+#sourceDialog .sourceFoot{margin-top:18px}
+@media(max-width:740px){#chooseSource span{display:none}#chooseSource{padding:4px 7px}}
+@media(max-width:530px){#chooseSource b{display:none}header{gap:6px}#chooseSource{min-width:27px;padding:4px}}
+@media(max-width:410px){header .brand svg{display:none}header .topright{gap:4px}#sourceDialog{padding:15px}#sourceDialog [data-dir]{padding:10px}}
+@media(max-width:360px){header .brand{font-size:0;gap:0}header .brand svg{display:block}#sourceChoices{grid-template-columns:1fr}}

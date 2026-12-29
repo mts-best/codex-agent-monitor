@@ -3,6 +3,8 @@ import ctypes
 from ctypes import wintypes
 from hashlib import sha256
 import os
+import folder_picker
+import sys
 
 import board
 
@@ -33,11 +35,18 @@ class Desktop:
             alert("无法打开默认浏览器。请检查 Windows 默认浏览器设置，然后再次双击看板。")
 
 
-def main():
+def main(folder=None):
     # A second launch only signals the first one. No key or URL is written to disk.
-    home = os.path.normcase(str(board.HOME.resolve()))
+    directory = board.HOME
+    if folder is not None:
+        try:
+            directory = folder_picker.normalize(folder)
+        except folder_picker.PickerError as exc:
+            alert(str(exc))
+            return
+    home = os.path.normcase(str(directory.resolve()))
     # An older EXE may be running with an incompatible page and API.
-    name = "Local\\CodexAgentMonitor-0.2.0-" + sha256(home.encode("utf-8")).hexdigest()[:24]
+    name = "Local\\CodexAgentMonitor-0.3.0-" + sha256(home.encode("utf-8")).hexdigest()[:24]
     ctypes.set_last_error(0)
     event = kernel.CreateEventW(None, False, False, name)
     already_running = ctypes.get_last_error() == 183  # ERROR_ALREADY_EXISTS
@@ -48,14 +57,17 @@ def main():
             if not kernel.SetEvent(event):
                 raise ctypes.WinError(ctypes.get_last_error())
         else:
-            board.serve(desktop=Desktop(event))
+            board.serve(home=directory, desktop=Desktop(event))
     finally:
         kernel.CloseHandle(event)
 
 
 if __name__ == "__main__":
     try:
-        main()
+        if len(sys.argv) > 2:
+            alert("请一次只拖入一个 Codex 数据文件夹。")
+        else:
+            main(sys.argv[1] if len(sys.argv) == 2 else None)
     except OSError as exc:
         alert(f"看板启动失败（Windows 错误 {exc.winerror or exc.errno}）。请检查本机端口和目录权限。")
         raise SystemExit(1)

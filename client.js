@@ -1,6 +1,9 @@
 'use strict';
 const $=s=>document.querySelector(s),params=new URLSearchParams(location.hash.slice(1));
 const key=params.get('key')||sessionStorage.getItem('key')||'';
+if(params.get('key')){
+ sessionStorage.removeItem('boardSource');sessionStorage.removeItem('logsOnly');
+}
 if(key)sessionStorage.setItem('key',key);
 if(location.hash)history.replaceState(null,'',location.pathname);
 const ids=x=>x.split(',').filter(s=>/^[\da-f-]{36}$/i.test(s));
@@ -187,9 +190,10 @@ async function sync(){
   const watched=[...new Set([...pins,...(auto?[...guarded.keys()]:[])])].slice(0,20);
   const args=new URLSearchParams({turn:page,pins:watched.join(','),auto:auto?'1':'0'});
   if(view==='context'&&page)ContextView.request(args);
-  const res=await fetch('/api/live?'+args,{headers:{'X-Board-Key':key},cache:'no-store',signal:controller.signal});
+  const res=await fetch('/api/live?'+args,{headers:sourceHeaders(),cache:'no-store',signal:controller.signal});
   const data=await res.json();
   if(token!==v)return;
+  if(res.status!==404)updateSource(data.source,data.error);
   if(res.status===403){
    needsLaunch=true;
    online=false;
@@ -210,7 +214,7 @@ async function sync(){
   render();
  }catch(e){
   if(token!==v)return;
-  online=false;$('#sync').innerHTML='<i class="dot failed"></i>已断开';
+  online=false;$('#sync').innerHTML='<i class="dot failed"></i>同步暂停';
   $('#notice').hidden=false;
   $('#notice').textContent=(e instanceof TypeError||e.name==='AbortError'?'无法连接本机服务。请重新打开看板程序，使用自动打开的新页面。':e.message)+(lastUpdate?' 当前为 '+clock(lastUpdate)+' 的旧数据，运行状态待确认。':'')+' 每 2 秒重试。';
   if(!snap)$('#main').innerHTML='';

@@ -208,7 +208,7 @@ async function compareTo(tid){
  reference=null; comparison=tid;compareMessage=tid?'正在读取对照轮次…':'';render();
  if(!tid)return;
  try{
-  const res=await fetch('/api/live?auto=0&turn='+encodeURIComponent(tid),{headers:{'X-Board-Key':key},cache:'no-store'});
+  const res=await fetch('/api/live?auto=0&turn='+encodeURIComponent(tid),{headers:sourceHeaders(),cache:'no-store'});
   const data=await res.json();if(mark!==pending)return;
   if(!res.ok||data.detail.run.sid!==snap.detail.run.sid)throw Error();
   reference={m:Metrics.compute(data.detail,data.now),tokens:total(data.detail),partial:data.detail.partial};
