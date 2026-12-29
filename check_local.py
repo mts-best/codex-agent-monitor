@@ -7,7 +7,8 @@ import time
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
-from board import HOME, Reader, readonly
+from board import HOME, Reader, now_ms, readonly
+from usage import current_quota
 
 REQUIRED={
     'state_5.sqlite': {
@@ -55,7 +56,13 @@ def describe(boxes):
     show('公开答复事件',any(e['kind']=='result' for e in events))
     show('分派或联络方向',any(e['kind'] in ('task','msg') for e in events))
     show('本轮 Token 用量',any(b['usage'] is not None for b in boxes))
-    show('账户额度快照',any(b['quota'] for b in boxes))
+    quota=current_quota((b['quota'] for b in boxes),now_ms())
+    if quota:
+        for window in quota['windows']:
+            minutes=window['minutes']
+            period=(f'{minutes//1440} 天' if minutes%1440==0 else
+                    f'{minutes//60} 小时' if minutes%60==0 else f'{minutes} 分钟')
+            show(period+'额度快照',True)
 
 def main(home,watch):
     print('Codex 本机兼容性自检  |  只读，不输出会话正文')

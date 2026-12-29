@@ -8,6 +8,7 @@ import io
 from itertools import permutations
 import os
 from pathlib import Path
+import re
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
@@ -118,6 +119,38 @@ class FlowLayoutTests(unittest.TestCase):
         page.wait_for_selector(".mapViewport")
         page.evaluate("document.fonts.ready.then(() => true)")
         return page
+
+    def test_optional_quota_windows_on_live_refresh(self):
+        data = sample(1, 1)
+        now = data["now"]
+        short = dict(minutes=300, used=12.5, reset=now+3600000)
+        week = dict(minutes=10080, used=0, reset=now+86400000)
+        five, seven = ("5小时", "87.5"), ("7天", "100")
+        page = self.load(1290, lambda q: data if "turn" in q else dict(data, detail=None))
+        page.locator('.mapViews [data-id="work"]').click()
+        for view, selector in [(".pulse", ".pulseQ"), (".stats", ".quota")]:
+            if view == ".stats":
+                page.locator(".brand").click()
+            panel = page.locator(view)
+            panel.wait_for()
+            quota = panel.locator(selector)
+            for windows, expected in [
+                ([week], [seven]),
+                ([week, short], [five, seven]),
+                ([short], [five]),
+                ([dict(short, reset=now), week], [seven]),
+                ([dict(short, reset=now-1)], []),
+                ([short, week], [five, seven]),
+                (None, []),
+            ]:
+                with self.subTest(view=view, windows=windows):
+                    data["quota"] = dict(at=now, windows=windows) if windows else None
+                    page.evaluate("sync()")
+                    self.assertEqual(quota.count(), int(bool(expected)))
+                    if expected:
+                        text = "".join(quota.inner_text().split())
+                        self.assertEqual(re.findall(r"(5小时|7天)额度剩余([\d.]+)%", text), expected)
+                        self.assertEqual(text.count("额度"), len(expected))
 
     def test_stable_turn_rail(self):
         a, b = sample(3, 3), sample(0, 1)

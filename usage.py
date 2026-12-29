@@ -7,6 +7,46 @@ from pathlib import Path
 
 FIELDS=('input_tokens','cached_input_tokens','output_tokens','total_tokens')
 
+def _whole_number(value):
+    # Preserve integer strings from older logs without rounding a partial window.
+    if isinstance(value,str) and value.isdecimal() and len(value)<=12: return int(value)
+    if type(value) is int or (isinstance(value,float) and value.is_integer()): return int(value)
+    return None
+
+def quota_snapshot(row):
+    """A Codex snapshot replaces all earlier windows, including ones now absent."""
+    data=row.get('payload')
+    if row.get('type')!='event_msg' or not isinstance(data,dict) or data.get('type')!='token_count':
+        return None
+    limits=data.get('rate_limits')
+    if not isinstance(limits,dict) or limits.get('limit_id')!='codex':
+        return None
+    try:
+        at=int(datetime.fromisoformat(row['timestamp'].replace('Z','+00:00')).timestamp()*1000)
+    except (KeyError,AttributeError,TypeError,ValueError,OverflowError,OSError):
+        return None
+    # Identify periods by duration, never assume that primary means five hours.
+    windows={}
+    for key in ('primary','secondary'):
+        win=limits.get(key)
+        if not isinstance(win,dict): continue
+        used=win.get('used_percent')
+        if type(used) not in (int,float) or not 0<=used<=100: continue
+        minutes=_whole_number(win.get('window_minutes'))
+        reset=0 if win.get('resets_at') is None else _whole_number(win['resets_at'])
+        if minutes is None or minutes<=0: continue
+        if reset is None or not 0<=reset<=253402300799: continue  # Unix seconds through year 9999.
+        windows.setdefault(minutes,dict(used=used,minutes=minutes,reset=reset*1000))
+    return {'at':at,'windows':[windows[k] for k in sorted(windows)]}
+
+def current_quota(snapshots,now):
+    """Expire windows independently at poll time, even for cached closed turns."""
+    latest=max((q for q in snapshots if q),key=lambda q:q['at'],default=None)
+    if not latest: return None
+    windows=[w for w in latest['windows']
+             if (w['reset'] or latest['at']+w['minutes']*60000)>now]
+    return dict(at=latest['at'],windows=windows) if windows else None
+
 def entries(mm, marker, base, stop, limit=16):
     # Search backwards for a small whitelisted JSON record, skipping large images and tool lines.
     pos=stop
@@ -38,20 +78,8 @@ def project(path,owner,turn,start,stop,revision):
                 usage={k:x[k] for k in FIELDS}
             break
         for row in entries(mm,b'"token_count"',start,stop):
-            data=row.get('payload') or {}
-            if row.get('type')!='event_msg' or data.get('type')!='token_count': continue
-            r=data.get('rate_limits') or {}
-            if r.get('limit_id')!='codex': continue
-            windows=[]
-            for attr in ('primary','secondary'):
-                win=r.get(attr) or {}
-                if isinstance(win.get('used_percent'),(int,float)) and 0<=win['used_percent']<=100:
-                    windows.append(dict(used=win['used_percent'],minutes=int(win.get('window_minutes') or 0),
-                                        reset=int(win.get('resets_at') or 0)*1000))
-            if windows:
-                stamp=datetime.fromisoformat(row['timestamp'].replace('Z','+00:00'))
-                quota={'at':int(stamp.timestamp()*1000),'windows':windows}
-                break
+            quota=quota_snapshot(row)
+            if quota is not None: break
     return usage,quota,cumulative
 
 def read(home,meta,turn,extended=False):

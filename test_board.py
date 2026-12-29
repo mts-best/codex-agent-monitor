@@ -1,13 +1,38 @@
 """Run with python -B -m unittest -v test_board from this directory."""
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 
 import board
 import usage
+
+
+class LaunchTests(unittest.TestCase):
+    def test_existing_board_cannot_share_its_port_with_another_key(self):
+        # Simulate both an older script instance and a second new server.
+        for server in (ThreadingHTTPServer, board.LocalServer):
+            with self.subTest(server=server), server(('127.0.0.1',0),board.Handler) as active:
+                with self.assertRaises(OSError):
+                    with board.LocalServer(active.server_address,board.Handler):
+                        pass
+
+    @unittest.skipUnless(os.name=='nt','Windows launcher')
+    def test_second_launch_signals_first_without_creating_another_server(self):
+        import windows_main
+        with tempfile.TemporaryDirectory() as temp, patch.object(board,'HOME',Path(temp)):
+            def first_launch(*,desktop):
+                self.assertFalse(desktop.reopen_requested())
+                windows_main.main()
+                self.assertTrue(desktop.reopen_requested())
+                self.assertFalse(desktop.reopen_requested())
+            with patch.object(board,'serve',side_effect=first_launch) as serve:
+                windows_main.main()
+                serve.assert_called_once()
 
 
 def tokens(owner, turn, inputs, cached, outputs):
@@ -226,6 +251,50 @@ class UsageTests(unittest.TestCase):
             {'used': 12.5, 'minutes': 300, 'reset': 1735707600000},
             {'used': 0, 'minutes': 10080, 'reset': 1736294400000},
         ]})
+
+    def test_window_duration_is_independent_of_slot_and_zero_is_valid(self):
+        event=count_event()
+        limits=event['payload']['rate_limits']
+        week,short=limits['secondary'],limits['primary']
+        for primary,secondary,expected in [
+            (week,None,[(10080,0)]), (None,short,[(300,12.5)]),
+            (week,short,[(300,12.5),(10080,0)]),
+            (short,short,[(300,12.5)]), (dict(short,used_percent=100),None,[(300,100)]),
+        ]:
+            with self.subTest(primary=primary,secondary=secondary):
+                limits.update(primary=primary,secondary=secondary)
+                windows=usage.quota_snapshot(event)['windows']
+                self.assertEqual([(w['minutes'],w['used']) for w in windows],expected)
+
+    def test_bad_short_window_preserves_week_and_tokens(self):
+        event=count_event(3)
+        limits=event['payload']['rate_limits']
+        short=limits['primary']
+        for invalid in [None, 'bad', dict(short,window_minutes=None), dict(short,used_percent=True),
+                        dict(short,used_percent=-1),dict(short,used_percent=101),
+                        dict(short,resets_at='bad'),dict(short,window_minutes=300.5)]:
+            with self.subTest(invalid=invalid):
+                limits['primary']=invalid
+                self.path.write_bytes(jsonl(tokens('a','work',10,0,2),count_event(1),event))
+                counts,quota=self.read()
+                self.assertEqual(counts['total_tokens'],12)
+                self.assertEqual([w['minutes'] for w in quota['windows']],[10080])
+
+    def test_latest_snapshot_replaces_missing_limits_and_expires_independently(self):
+        both=usage.quota_snapshot(count_event(1))
+        now=both['at']
+        reset=both['windows'][0]['reset']
+        self.assertEqual(len(usage.current_quota([both],reset-1)['windows']),2)
+        self.assertEqual([w['minutes'] for w in usage.current_quota([both],reset)['windows']],[10080])
+        self.assertIsNone(usage.current_quota([both],both['windows'][1]['reset']))
+        newer=count_event(2)
+        newer['payload']['rate_limits'].update(primary=None,secondary=None)
+        self.path.write_bytes(jsonl(count_event(1),newer))
+        _,empty=self.read()
+        self.assertIsNone(usage.current_quota([both,empty],now+2000))
+        short=dict(minutes=300,used=0,reset=0)
+        unstamped=dict(at=now,windows=[short])
+        self.assertIsNone(usage.current_quota([unstamped],now+300*60000))
 
     def test_missing_empty_and_incomplete_records_do_not_report_zero(self):
         self.assertEqual(self.read(), (None, None))

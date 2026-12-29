@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import sqlite3
 import threading
 import time
@@ -143,7 +144,8 @@ class Reader:
                         if len(self.prompt_cache)>=96: self.prompt_cache.clear()
                         self.prompt_cache[tid]=brief
                     r.update(brief)
-            return dict(now=now_ms(),runs=visible,boards=boards,quota=max(quotas,key=lambda q:q['at'],default=None),
+            now=now_ms()
+            return dict(now=now,runs=visible,boards=boards,quota=usage.current_quota(quotas,now),
                         detail=dict(run=available[selected],**full) if selected else None)
 
     def details(self, db, log, run, brief=False):
@@ -281,7 +283,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path!='/api/live':
             return self.send_data(404,{})
         if not secrets.compare_digest(self.headers.get('X-Board-Key','').encode(),self.server.key.encode()):
-            return self.send_data(403,{'error':'此链接缺少本次服务的访问码。请通过启动脚本重新打开。'})
+            return self.send_data(403,{'error':'此链接已失效，请重新打开看板程序，使用自动打开的新页面。'})
         self.server.last_seen=time.monotonic()
         params=parse_qs(url.query)
         tid=params.get('turn',[''])[0]
@@ -294,12 +296,21 @@ class Handler(BaseHTTPRequestHandler):
         except (sqlite3.Error,OSError):
             self.send_data(503,{'error':'暂时无法读取本机 Codex 数据库。请检查客户端版本和数据目录，正在重试。'})
 
-def serve(port=None,open_browser=True,home=HOME,turn='',access_key=None):
+class LocalServer(ThreadingHTTPServer):
+    # On Windows HTTPServer's SO_REUSEADDR can split traffic (and access
+    # keys) between two running boards. Claim one port or fall back to another.
+    if os.name=='nt':
+        allow_reuse_address=False
+        def server_bind(self):
+            self.socket.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)
+            super().server_bind()
+
+def serve(port=None,open_browser=True,home=HOME,turn='',access_key=None,*,desktop=None):
     try:
-        http=ThreadingHTTPServer(('127.0.0.1',49172 if port is None else port),Handler)
+        http=LocalServer(('127.0.0.1',49172 if port is None else port),Handler)
     except OSError:
         if port is not None: raise
-        http=ThreadingHTTPServer(('127.0.0.1',0),Handler)
+        http=LocalServer(('127.0.0.1',0),Handler)
     with http as server:
         server.key=access_key or secrets.token_urlsafe(24)
         server.reader=Reader(home)
@@ -307,12 +318,18 @@ def serve(port=None,open_browser=True,home=HOME,turn='',access_key=None):
         server.last_seen=time.monotonic()
         url=f'http://127.0.0.1:{server.server_port}/#key={server.key}'
         if turn: url+='&pins='+turn
-        print(url,flush=True)
-        if open_browser: webbrowser.open(url)
-        print('Local read-only monitor. Ctrl+C to stop. Idle timeout: 90 min.',flush=True)
+        if desktop is not None:
+            desktop.open(url)
+        else:
+            print(url,flush=True)
+            if open_browser: webbrowser.open(url)
+            print('Local read-only monitor. Ctrl+C to stop. Idle timeout: 90 min.',flush=True)
         try:
             while time.monotonic()-server.last_seen<5400:
                 server.handle_request()
+                if desktop is not None and desktop.reopen_requested():
+                    server.last_seen=time.monotonic()
+                    desktop.open(url)
         except KeyboardInterrupt: pass
 
 if __name__=='__main__':

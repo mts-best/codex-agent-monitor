@@ -300,15 +300,22 @@ function side(){
  refreshBlock($('#sessions'),(block('活跃对话',latest.filter(r=>r.status==='live'))+block('已固定',latest.filter(r=>r.status!=='live'&&pins.includes(r.sid)))+block('最近对话',recent))||'<div class="empty">没有匹配的对话</div>');
  $('#boardCount').textContent=snap.boards.length;$('#home').classList.toggle('on',!page);
 }
-function quota(){
- let q=snap.quota;
- if(!q?.windows?.length)return '<span>账户额度</span><div class="muted">暂无有效快照</div>';
- const current=q.windows.filter(w=>!w.reset||w.reset>snap.now);
- if(!current.length)return '<span>账户额度</span><div class="muted">快照已过期，等待更新</div>';
- return current.map(w=>{
- const title=w.minutes%1440===0&&w.minutes?w.minutes/1440+' 天':w.minutes?w.minutes/60+' 小时':'账户';
- return '<div class="split"><span>'+title+'额度</span><strong>剩余 '+(+(100-w.used).toFixed(1))+'%</strong></div><div class="track"><i style="width:'+(100-w.used)+'%"></i></div><div class="muted">'+(w.reset?stamp(w.reset)+' 重置':'无重置时间')+' · '+(snap.now-q.at<86400000?clock(q.at).slice(0,5):date(q.at))+' 快照</div>';
+function quota(layout){
+ const q=snap.quota;
+ if(!q?.windows?.length)return '';
+ const current=q.windows.filter(w=>Number.isInteger(w.minutes)&&w.minutes>0&&
+   Number.isFinite(w.used)&&w.used>=0&&w.used<=100&&
+   (w.reset||q.at+w.minutes*60000)>snap.now).sort((a,b)=>a.minutes-b.minutes);
+ if(!current.length)return '';
+ const asOf=snap.now-q.at<86400000?clock(q.at).slice(0,5):date(q.at);
+ const rows=current.map(w=>{
+  const title=(w.minutes%1440===0?w.minutes/1440+' 天':w.minutes%60===0?w.minutes/60+' 小时':w.minutes+' 分钟')+'额度';
+  const remaining=+(100-w.used).toFixed(1);
+  return '<div class="quotaWindow"><div class="split"><span>'+title+'</span><strong>剩余 '+remaining+'%</strong></div>'+
+   '<div class="track" role="meter" aria-label="'+title+'剩余" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+remaining+'"><i style="width:'+remaining+'%"></i></div>'+
+   '<div class="muted">'+(w.reset?stamp(w.reset)+' 重置 · ':'')+asOf+' 快照</div></div>';
  }).join('');
+ return '<div class="'+layout+(current.length>1?' dual':'')+'">'+rows+'</div>';
 }
 const stat=(name,value,suffix='')=>'<div class="stat"><span>'+name+'</span><b class="num">'+value+'<small>'+suffix+'</small></b></div>';
 function summary(b){
@@ -324,7 +331,7 @@ function overview(){
  const count=boards.some(b=>b.usage)?sum(boards,b=>total(b)||0):null;
  const partial=boards.some(b=>b.partial);
  return '<div class="split top"><div><h1>实时总览</h1><div class="meta">本机有 '+nr+' 个活跃对话，当前显示 '+boards.length+' 个对话的最新一轮</div></div><button class="small" data-action="choose">＋ 选择对话</button></div>'+
- '<section class="stats">'+stat('活跃对话',nr)+stat('子代理运行中',active,'/ '+subs.length)+stat('工具调用',sum(boards,b=>sum(b.agents,a=>a.tools)))+stat('所选轮次 Tokens',compact(count)+(partial?'*':''))+'<div class="stat quota">'+quota()+'</div></section>'+
+ '<section class="stats">'+stat('活跃对话',nr)+stat('子代理运行中',active,'/ '+subs.length)+stat('工具调用',sum(boards,b=>sum(b.agents,a=>a.tools)))+stat('所选轮次 Tokens',compact(count)+(partial?'*':''))+quota('stat quota')+'</section>'+
  (boards.map(summary).join('')||'<section class="panel empty">暂无监看项。点击对话旁的 ＋ 固定到总览，或开启自动加入活跃对话。</section>')+
  '<div class="muted">'+(partial?'* 部分线程尚未上报用量。 ':'')+'用量按以上对话的最新轮次求和，包含缓存输入。联络按发送或接收的互动计数，不含分派和最终答复。</div>';
 }
@@ -415,6 +422,7 @@ async function sync(){
  const v=++token;
  controller?.abort();controller=new AbortController();
  const abort=controller, timeout=setTimeout(()=>abort.abort(),10000);
+ let needsLaunch=false;
  try{
   for(const [sid,when] of guarded)if(Date.now()-when>120000)guarded.delete(sid);
   const watched=[...new Set([...pins,...(auto?[...guarded.keys()]:[])])].slice(0,20);
@@ -422,7 +430,16 @@ async function sync(){
   const res=await fetch('/api/live?'+args,{headers:{'X-Board-Key':key},cache:'no-store',signal:controller.signal});
   const data=await res.json();
   if(token!==v)return;
-  if(!res.ok){if(res.status===404&&page){page='';focused='';notify('该轮次暂时不可用，已返回总览');return sync()}throw new Error(data.error||'请从启动脚本打开此页面')}
+  if(res.status===403){
+   needsLaunch=true;
+   online=false;
+   $('#sync').innerHTML='<i class="dot failed"></i>链接已失效';
+   $('#notice').hidden=false;
+   $('#notice').textContent='请双击 Codex-Monitor.exe 或原启动脚本，使用自动打开的新页面。刷新旧链接无法恢复访问。'+(lastUpdate?' 下方是 '+clock(lastUpdate)+' 的旧数据。':'');
+   if(!snap)$('#main').innerHTML='';
+   return;
+  }
+  if(!res.ok){if(res.status===404&&page){page='';focused='';notify('该轮次暂时不可用，已返回总览');return sync()}throw new Error(data.error||'请重新打开看板程序')}
   if(auto)for(const r of data.runs)if(r.latest&&r.status==='live')guarded.set(r.sid,Date.now());
   if(focused&&page){
    const head=data.runs.find(r=>r.sid===focused&&r.latest);
@@ -435,11 +452,11 @@ async function sync(){
   if(token!==v)return;
   online=false;$('#sync').innerHTML='<i class="dot failed"></i>已断开';
   $('#notice').hidden=false;
-  $('#notice').textContent=(e instanceof TypeError||e.name==='AbortError'?'无法连接本机服务，请确认启动窗口仍在运行。':e.message)+(lastUpdate?' 当前为 '+clock(lastUpdate)+' 的旧数据，运行状态待确认。':'')+' 每 2 秒重试。';
+  $('#notice').textContent=(e instanceof TypeError||e.name==='AbortError'?'无法连接本机服务。请重新打开看板程序，使用自动打开的新页面。':e.message)+(lastUpdate?' 当前为 '+clock(lastUpdate)+' 的旧数据，运行状态待确认。':'')+' 每 2 秒重试。';
   if(!snap)$('#main').innerHTML='';
  }finally{
   clearTimeout(timeout);
-  if(token===v)timer=setTimeout(sync,2000);
+  if(token===v&&!needsLaunch)timer=setTimeout(sync,2000);
  }
 }
 function openPage(tid='',aid='',mode='flow'){
@@ -1089,7 +1106,7 @@ function detail(d){
  if(view==='logs')return nav+lanes(d)+activity(d);
  const current=d.agents.filter(a=>phase(a)==='live').length;
  const errors=d.events.filter(e=>e.kind==='tool'&&e.status==='failed').length;
- return nav+'<div class="pulse"><div><b>'+current+'</b> / '+d.agents.length+' 个代理运行中</div><div><b>'+d.events.filter(e=>e.kind==='result').length+'</b> 份答复</div><div class="'+(errors?'bad':'')+'"><b>'+errors+'</b> 次工具失败</div><button data-action="usageOpen">本轮 '+compact(total(d))+(d.partial?'*':'')+' · 累计 '+compact(d.cumulative)+' tokens ↗</button><span class="pulseQ">'+quota()+'</span></div>'+scene(d,snap.now);
+ return nav+'<div class="pulse"><div><b>'+current+'</b> / '+d.agents.length+' 个代理运行中</div><div><b>'+d.events.filter(e=>e.kind==='result').length+'</b> 份答复</div><div class="'+(errors?'bad':'')+'"><b>'+errors+'</b> 次工具失败</div><button data-action="usageOpen">本轮 '+compact(total(d))+(d.partial?'*':'')+' · 累计 '+compact(d.cumulative)+' tokens ↗</button>'+quota('pulseQ')+'</div>'+scene(d,snap.now);
 }
 function scene(d,now,replay=false){
  const people=d.agents;

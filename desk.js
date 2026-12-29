@@ -95,7 +95,7 @@ function detail(d){
  if(view==='logs')return nav+lanes(d)+activity(d);
  const current=d.agents.filter(a=>phase(a)==='live').length;
  const errors=d.events.filter(e=>e.kind==='tool'&&e.status==='failed').length;
- return nav+'<div class="pulse"><div><b>'+current+'</b> / '+d.agents.length+' 个代理运行中</div><div><b>'+d.events.filter(e=>e.kind==='result').length+'</b> 份答复</div><div class="'+(errors?'bad':'')+'"><b>'+errors+'</b> 次工具失败</div><button data-action="usageOpen">本轮 '+compact(total(d))+(d.partial?'*':'')+' · 累计 '+compact(d.cumulative)+' tokens ↗</button><span class="pulseQ">'+quota()+'</span></div>'+scene(d,snap.now);
+ return nav+'<div class="pulse"><div><b>'+current+'</b> / '+d.agents.length+' 个代理运行中</div><div><b>'+d.events.filter(e=>e.kind==='result').length+'</b> 份答复</div><div class="'+(errors?'bad':'')+'"><b>'+errors+'</b> 次工具失败</div><button data-action="usageOpen">本轮 '+compact(total(d))+(d.partial?'*':'')+' · 累计 '+compact(d.cumulative)+' tokens ↗</button>'+quota('pulseQ')+'</div>'+scene(d,snap.now);
 }
 function scene(d,now,replay=false){
  const people=d.agents;
