@@ -1,0 +1,1425 @@
+/* Deterministic statistics over a single Codex turn. No storage or network access. */
+(function (root) {
+  'use strict';
+
+  const fmt = n => n.toLocaleString('zh-CN');
+  const pct = (a, b) => b ? (100 * a / b).toFixed(1) + '%' : '—';
+  const time = ms => ms < 1000 ? ms + ' 毫秒' : (ms / 1000).toFixed(1) + ' 秒';
+  const byTime = (a, b) => a[0] - b[0];
+  const valid = x => Number.isFinite(x) && x >= 0;
+  const toolName = e => e.text || e.tool || '未命名工具';
+
+  // Merge a single agent's overlapping intervals before the team sweep. A
+  // resumed agent cannot contribute twice, even with duplicate status marks.
+  function periods(agent, start, end) {
+    const intervals = [];
+    for (const span of agent.spans || []) {
+      const stop = span.end || (span.state === 'live' ? end : span.last);
+      if (!valid(span.start) || !valid(stop)) continue;
+      const a = Math.max(start, span.start), b = Math.min(end, stop);
+      if (b > a) intervals.push([a, b]);
+    }
+    const merged = [];
+    for (const [a, b] of intervals.sort(byTime)) {
+      const prev = merged.at(-1);
+      if (prev && a <= prev[1]) prev[1] = Math.max(prev[1], b);
+      else merged.push([a, b]);
+    }
+    return merged;
+  }
+
+  function concurrency(edges) {
+    let active = 0, peak = 0, parallelMs = 0, last = 0;
+    // Half-open intervals. At tied endpoints, count exits before entries.
+    edges.sort((a, b) => byTime(a, b) || a[1] - b[1]);
+    for (const [t, delta] of edges) {
+      if (active >= 2) parallelMs += t - last;
+      active += delta;
+      peak = Math.max(peak, active);
+      last = t;
+    }
+    return {peak, parallelMs};
+  }
+
+  function findings(m, traces, usage, partial, childCount) {
+    const list = [];
+    const add = (title, detail, advice, severity = 'info', event = null) =>
+      list.push({title, detail, advice, severity, event});
+    const {tools, slowest, known, failed, peak, parallelMs, wall, toolCount} = m;
+    const top = tools[0];
+    if (failed) {
+      const bad = tools.reduce((a, b) => b.failed > a.failed ? b : a);
+      add('优先检查失败调用',
+        '有明确成败的 ' + fmt(known) + ' 次调用中，' + fmt(failed) + ' 次失败。' +
+          bad.name + ' 占其中 ' + fmt(bad.failed) + ' 次。',
+        '从失败现场核对输入、依赖和后续结果。重复失败时先验证修复，再重试。',
+        'warn', traces.get(bad.name).failure);
+    } else if (known) {
+      add('已知结果中没有失败', fmt(known) + ' 次工具调用成功，另有 ' +
+        fmt(toolCount - known) + ' 次未计入成败统计。', '再对照交付要求检查最终答复和测试结果。', 'good');
+    } else {
+      add('暂无可统计的成败结果', '记录中有 ' + fmt(toolCount) + ' 次工具调用，尚无明确的成功或失败状态。',
+        '先确认任务是否结束，再检查工具返回状态是否齐全。');
+    }
+    if (slowest) {
+      const timed = tools.reduce((n, t) => n + t.timed, 0);
+      add('耗时最长的单次调用', '在 ' + fmt(timed) + ' 次有起止时间的调用中，' +
+        toolName(slowest) + ' 用时 ' + time(slowest.end - slowest.at) + '。',
+        '查看这段时间其他代理在做什么。若它阻塞后续工作，再尝试缩小输入或拆分任务。',
+        'info', slowest);
+    }
+    if (top && top.count >= 2) {
+      add('使用最频繁的工具', top.name + ' 共 ' + fmt(top.count) + ' 次，占工具调用的 ' +
+        pct(top.count, toolCount) + '。', '对照相邻调用的目标。仅在输入相同、结果可复用时合并或缓存。',
+        'info', traces.get(top.name).last);
+    }
+    if (childCount >= 2 && wall > 0) {
+      add('子代理并行情况', '并发峰值 ' + peak + ' 个。至少两个子代理同时运行了 ' +
+        time(parallelMs) + '，占本轮时长的 ' + pct(parallelMs, wall) + '。',
+        parallelMs ? '核对同时运行的任务是否重复查找同一份资料。可让一名代理汇总并共享。' :
+          '如果任务相互独立，可提前分派。存在前后依赖时保留顺序执行。');
+    }
+    if (usage && usage.input_tokens > 0 && valid(usage.cached_input_tokens) &&
+        usage.cached_input_tokens <= usage.input_tokens) {
+      add('输入缓存覆盖率', (partial ? '已上报部分的 ' : '') + fmt(usage.input_tokens) +
+        ' 个输入 Token 中，' + pct(usage.cached_input_tokens, usage.input_tokens) + ' 来自缓存。',
+        '对比同类任务的未缓存输入量，检查是否反复传入长日志或无关资料。');
+    }
+    if (list.length < 3) {
+      const n = m.agents.reduce((s, a) => s + a.results, 0);
+      add('检查交付结果', '当前可见 ' + n + ' 条最终答复。', n ?
+        '按任务目标逐条验收答复，并核对所提到的文件或测试。' : '等到代理提交结果后，再判断任务是否完成。');
+    }
+    if (list.length < 3) {
+      add('并行样本有限', '当前子代理数为 ' + childCount + '，可观测时长为 ' + time(wall) + '。',
+        '保留本轮作为基线。下次用相同目标比较总耗时、Token 和实际交付质量。');
+    }
+    return list;
+  }
+
+  function compute(d, now = Date.now()) {
+    const {agents = [], events = [], run = {}} = d;
+    const rootId = run.sid ?? agents[0]?.id;
+    const spans = agents.flatMap(a => a.spans || []);
+    const first = spans.reduce((v, x) => valid(x.start) ? Math.min(v, x.start) : v, now);
+    const start = valid(run.start) ? run.start : first;
+    // Indexed turn end times can be rounded to seconds, while item timestamps
+    // retain millisecond precision. Include the last observed item in the wall time.
+    let latest = run.end || start;
+    for (const p of spans) latest = Math.max(latest, p.end || p.last || p.start || start);
+    for (const e of events) latest = Math.max(latest, e.at || 0, e.end || 0);
+    const running = !run.end && (spans.some(p => p.state === 'live') || run.status === 'live');
+    const end = Math.max(start, running ? now : Math.min(now, latest));
+    const edges = [];
+    const rows = agents.map(a => {
+      const row = {id:a.id, toolCount:0, failed:0, results:0, msgs:0, activeMs:0};
+      for (const [l, r] of periods(a, start, end)) {
+        row.activeMs += r - l;
+        if (a.id !== rootId) edges.push([l, 1], [r, -1]);
+      }
+      return row;
+    });
+    const byId = new Map(rows.map(row => [row.id, row]));
+    const tools = new Map(), traces = new Map();
+    let toolCount = 0, success = 0, failed = 0, slowest = null;
+    for (const e of events) {
+      if (!valid(e.at) || e.at < start || e.at > end) continue;
+      const row = byId.get(e.src);
+      if (e.kind === 'result' && row) row.results++;
+      if (e.kind === 'msg') {
+        if (row) row.msgs++;
+        if (e.dst !== e.src && byId.has(e.dst)) byId.get(e.dst).msgs++;
+      }
+      if (e.kind !== 'tool') continue;
+      const name = toolName(e);
+      if (!tools.has(name)) {
+        tools.set(name, {name, count:0, failed:0, ms:0, timed:0});
+        traces.set(name, {last:e});
+      }
+      const t = tools.get(name), trace = traces.get(name);
+      if (e.at >= trace.last.at) trace.last = e;
+      toolCount++;
+      t.count++;
+      if (row) row.toolCount++;
+      if (e.end > end) continue;
+      if (e.status === 'done') success++;
+      if (e.status === 'failed') {
+        failed++;
+        t.failed++;
+        if (row) row.failed++;
+        if (!trace.failure || e.at >= trace.failure.at) trace.failure = e;
+      }
+      if (valid(e.end) && e.end > 0 && e.end >= e.at && e.status !== 'live') {
+        const ms = e.end - e.at;
+        t.ms += ms;
+        t.timed++;
+        if (!slowest || ms > slowest.end - slowest.at) slowest = e;
+      }
+    }
+    const result = {start, end, wall:end - start, ...concurrency(edges), toolCount, success,
+      failed, known:success + failed, slowest, agents:rows,
+      tools:[...tools.values()].sort((a, b) => b.count - a.count || b.ms - a.ms)};
+    result.findings = findings(result, traces, now < latest ? null : d.usage, d.partial,
+      rows.filter(a => a.id !== rootId).length);
+    return result;
+  }
+
+  const api = {compute};
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  root.Metrics = api;
+})(globalThis);
+/* Group a single turn's visible events without inferring links from time or hierarchy. */
+(function (root) {
+  'use strict';
+
+  function compute(data = {}) {
+    const nodes = new Map(), links = [], groups = new Map(), tools = new Map(), finals = [];
+    for (const agent of data.agents || []) {
+      const id = agent?.id;
+      if (id == null || id === '' || nodes.has(id)) continue;
+      nodes.set(id, {id, tools:[], failed:0, results:[], progress:[], received:[], sent:[]});
+      tools.set(id, new Map());
+    }
+    const rootId = data.run?.sid;
+    (data.events || []).forEach((event, index) => {
+      if (!event) return;
+      const {src, dst, kind, at} = event;
+      const sender = nodes.get(src);
+      if (!sender) return;
+
+      if (kind === 'tool') {
+        const name = event.text || event.tool || '未命名工具';
+        const lookup = tools.get(src);
+        let entry = lookup.get(name);
+        if (!entry) {
+          entry = {name, count:0, failed:0, indices:[]};
+          lookup.set(name, entry);
+          sender.tools.push(entry);
+        }
+        entry.count++;
+        entry.indices.push(index);
+        if (event.status === 'failed') {
+          entry.failed++;
+          sender.failed++;
+        }
+        return;
+      }
+      if (kind === 'progress') {
+        sender.progress.push(index);
+        return;
+      }
+      if (kind === 'result') {
+        // An agent may publish a result even when its recipient was not recorded.
+        sender.results.push(index);
+        if (src === rootId) finals.push(index);
+      } else if (kind !== 'task' && kind !== 'msg') {
+        return;
+      }
+      const receiver = nodes.get(dst);
+      if (!receiver || src === dst) return;
+      sender.sent.push(index);
+      receiver.received.push(index);
+      const key = JSON.stringify([src, dst, kind]);
+      let link = groups.get(key);
+      if (!link) {
+        link = {src, dst, kind, count:0, first:null, last:null, indices:[]};
+        groups.set(key, link);
+        links.push(link);
+      }
+      link.indices.push(index);
+      link.count++;
+      if (Number.isFinite(at)) {
+        link.first = link.first === null ? at : Math.min(link.first, at);
+        link.last = link.last === null ? at : Math.max(link.last, at);
+      }
+    });
+    const agents = Array.from(nodes.values());
+    for (const agent of agents) agent.tools.sort((a, b) => b.count - a.count);
+    return {links, agents, finals};
+  }
+
+  const routes = {compute};
+  if (typeof module !== 'undefined' && module.exports) module.exports = routes;
+  root.Routes = routes;
+})(globalThis);
+'use strict';
+const $=s=>document.querySelector(s),params=new URLSearchParams(location.hash.slice(1));
+const key=params.get('key')||sessionStorage.getItem('key')||'';
+if(key)sessionStorage.setItem('key',key);
+if(location.hash)history.replaceState(null,'',location.pathname);
+const ids=x=>x.split(',').filter(s=>/^[\da-f-]{36}$/i.test(s));
+let pins=[...new Set([...ids(params.get('pins')||''),...ids(localStorage.getItem('pins')||'')])].slice(0,20);
+let auto=localStorage.getItem('auto')!=='0', page='', selected='', filter='all', limit=65, scope='', online=false, snap, token=0, timer, controller, expanded=new Set(), focused='', lastUpdate=0;
+const guarded=new Map();
+$('#auto').checked=auto;
+localStorage.setItem('pins',pins.join(','));
+const esc=v=>String(v??'').replace(/[&<>"']/g,t=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[t]));
+const attr=(action,id='')=>' data-action="'+action+'" data-id="'+esc(id)+'"';
+const int=v=>v==null?'—':v.toLocaleString('zh-CN');
+const compact=v=>v==null?'—':v>=1e6?(v/1e6).toFixed(2)+'M':v>=1000?(v/1000).toFixed(1)+'K':int(v);
+const pad=n=>String(n).padStart(2,'0');
+const clock=x=>{const d=new Date(x);return [d.getHours(),d.getMinutes(),d.getSeconds()].map(pad).join(':')};
+const date=x=>{const d=new Date(x);return (d.getMonth()+1)+'月'+d.getDate()+'日'};
+const stamp=x=>date(x)+' '+clock(x).slice(0,5);
+const duration=m=>{let n=Math.max(0,Math.floor(m/1000));return m<1000&&m>0?m+'ms':n>=3600?Math.floor(n/3600)+'h '+Math.floor(n%3600/60)+'m':n>=60?Math.floor(n/60)+'m '+n%60+'s':n+'s'};
+const sum=(a,f)=>a.reduce((s,x)=>s+f(x),0);
+const label={live:'运行中',done:'已完成',stopped:'已停止',unknown:'待确认',failed:'失败'};
+const kind={task:'分派',msg:'联络',progress:'进度',result:'成果',tool:'工具'};
+const colors=[['#61ead7','#143e43'],['#61d7fc','#16384e'],['#ad98ff','#2d294e'],['#ffb86d','#493426'],['#fb8caa','#47253e'],['#72e8bc','#163f38'],['#79afff','#1c3454']];
+const tone=i=>'--c:'+colors[i%colors.length][0]+';--soft:'+colors[i%colors.length][1];
+const pill=s=>'<span class="pill '+s+'"><i class="dot"></i>'+label[s]+'</span>';
+const phase=a=>a.spans.at(-1).state;
+const elapsed=a=>sum(a.spans,x=>(x.end||(x.state==='live'?snap.now:x.last))-x.start);
+const total=a=>a.usage?.total_tokens;
+const amount=a=>'<span title="'+int(total(a))+' tokens">'+compact(total(a))+'</span>';
+function refreshBlock(node,html){
+ if(node._html!==html){node.innerHTML=html;node._html=html}
+}
+function avatar(i){
+ const eye=i%3===1?'<path d="M9 11v3m6-3v3" stroke="white" stroke-width="1.7" stroke-linecap="round"/>':'<circle cx="9" cy="12.5" r="1.1" fill="white"/><circle cx="15" cy="12.5" r="1.1" fill="white"/>';
+ const antenna=['M7 8V5m10 3V5','M12 7V4','M9 7 6 4M15 7l3-3','M12 8V4h4'][i%4];
+ return '<span class="ava"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+antenna+'" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><rect x="3" y="7" width="18" height="12" rx="'+(i%2?4:6)+'" fill="currentColor"/>'+eye+'<path d="M10 16h4" stroke="white" stroke-linecap="round"/></svg></span>';
+}
+function who(a,i,mini=false){
+ if(!a)return '<span class="muted">其他线程</span>';
+ const sub=a.note||a.alias||(i?'子代理':'任务协调');
+ return '<span class="agent '+(mini?'mini':'')+'" style="'+tone(i)+'" title="'+esc([a.name,a.alias,a.note].filter(Boolean).join(' · '))+'">'+avatar(i)+'<span class="truncate"><strong class="truncate">'+esc(a.name)+'</strong>'+(mini?'':'<small class="truncate">'+esc(sub)+'</small>')+'</span></span>';
+}
+function pin(sid){
+ const on=pins.includes(sid);
+ return '<button class="pin '+(on?'on':'')+'" '+attr('pin',sid)+' title="'+(on?'取消固定':'固定到总览')+'" aria-label="'+(on?'取消固定':'固定到总览')+'">'+(on?'✓':'＋')+'</button>';
+}
+function side(){
+ if(!snap)return;
+ const q=$('#query').value.trim().toLowerCase(), latest=snap.runs.filter(r=>r.latest&&[r.project,r.title,r.sid].join(' ').toLowerCase().includes(q));
+ const block=(title,rows)=>!rows.length?'':'<div class="group">'+title+'<span>'+rows.length+'</span></div>'+rows.map(r=>{
+ const detail=snap.detail?.run.sid===r.sid;
+ return '<div class="session '+(detail?'chosen':'')+'"><button class="pick" '+attr('pick',r.tid)+' title="'+esc(r.title)+'"><span class="truncate">'+esc(r.title)+'</span><small><i class="dot '+r.status+'"></i><span class="truncate">'+esc(r.project||'本机')+' · '+(r.status==='live'?'运行中':stamp(r.start))+'</span></small></button>'+pin(r.sid)+'</div>';
+ }).join('');
+ const recent=latest.filter(r=>r.status!=='live'&&!pins.includes(r.sid));
+ refreshBlock($('#sessions'),(block('活跃对话',latest.filter(r=>r.status==='live'))+block('已固定',latest.filter(r=>r.status!=='live'&&pins.includes(r.sid)))+block('最近对话',recent))||'<div class="empty">没有匹配的对话</div>');
+ $('#boardCount').textContent=snap.boards.length;$('#home').classList.toggle('on',!page);
+}
+function quota(){
+ let q=snap.quota;
+ if(!q?.windows?.length)return '<span>账户额度</span><div class="muted">暂无有效快照</div>';
+ const current=q.windows.filter(w=>!w.reset||w.reset>snap.now);
+ if(!current.length)return '<span>账户额度</span><div class="muted">快照已过期，等待更新</div>';
+ return current.map(w=>{
+ const title=w.minutes%1440===0&&w.minutes?w.minutes/1440+' 天':w.minutes?w.minutes/60+' 小时':'账户';
+ return '<div class="split"><span>'+title+'额度</span><strong>剩余 '+(+(100-w.used).toFixed(1))+'%</strong></div><div class="track"><i style="width:'+(100-w.used)+'%"></i></div><div class="muted">'+(w.reset?stamp(w.reset)+' 重置':'无重置时间')+' · '+(snap.now-q.at<86400000?clock(q.at).slice(0,5):date(q.at))+' 快照</div>';
+ }).join('');
+}
+const stat=(name,value,suffix='')=>'<div class="stat"><span>'+name+'</span><b class="num">'+value+'<small>'+suffix+'</small></b></div>';
+function summary(b){
+ const sub=b.agents.slice(1), amt=b.usage?.total_tokens;
+ return '<section class="panel"><div class="cap split"><div style="min-width:0"><div class="title"><button class="boardname truncate" '+attr('pick',b.run.tid)+'>'+esc(b.run.title)+'</button>'+pill(phase(b.agents[0]))+'</div><div class="meta">'+esc(b.run.project)+' · '+stamp(b.run.start)+' 开始 · '+sub.length+' 个子代理 · 本轮 '+compact(amt)+(b.partial?'*':'')+' / 对话累计 '+compact(b.cumulative)+' tokens</div></div><div class="capside">'+pin(b.run.sid)+'<button class="arr" '+attr('pick',b.run.tid)+'>流转图 →</button><button class="small fast" '+attr('reviewPick',b.run.tid)+'>复盘</button></div></div>'+
+ '<div class="gridhead"><span>代理 / 分工</span><span>状态</span><span>最近动作</span><span class="center">工具</span><span class="center">联络</span><span class="right">Tokens</span><span class="right">用时</span></div>'+
+ b.agents.map((a,i)=>'<button class="subrow" '+attr('agent',a.id)+' data-turn="'+b.run.tid+'">'+who(a,i)+pill(phase(a))+'<span class="activity truncate" title="'+esc(a.activity)+'">'+esc(a.activity||'等待公开活动')+'</span><span class="num center">'+a.tools+'</span><span class="num center">'+a.contacts+'</span><span class="num right">'+amount(a)+'</span><span class="muted num right">'+duration(elapsed(a))+'</span></button>').join('')+'</section>';
+}
+function overview(){
+ const boards=snap.boards.filter(b=>b.agents.length), nr=snap.runs.filter(r=>r.latest&&r.status==='live').length;
+ const subs=boards.flatMap(b=>b.agents.slice(1));
+ const active=subs.filter(a=>phase(a)==='live').length;
+ const count=boards.some(b=>b.usage)?sum(boards,b=>total(b)||0):null;
+ const partial=boards.some(b=>b.partial);
+ return '<div class="split top"><div><h1>实时总览</h1><div class="meta">本机有 '+nr+' 个活跃对话，当前显示 '+boards.length+' 个对话的最新一轮</div></div><button class="small" data-action="choose">＋ 选择对话</button></div>'+
+ '<section class="stats">'+stat('活跃对话',nr)+stat('子代理运行中',active,'/ '+subs.length)+stat('工具调用',sum(boards,b=>sum(b.agents,a=>a.tools)))+stat('所选轮次 Tokens',compact(count)+(partial?'*':''))+'<div class="stat quota">'+quota()+'</div></section>'+
+ (boards.map(summary).join('')||'<section class="panel empty">暂无监看项。点击对话旁的 ＋ 固定到总览，或开启自动加入活跃对话。</section>')+
+ '<div class="muted">'+(partial?'* 部分线程尚未上报用量。 ':'')+'用量按以上对话的最新轮次求和，包含缓存输入。联络按发送或接收的互动计数，不含分派和最终答复。</div>';
+}
+function lanes(d){
+ const low=Math.min(...d.agents.flatMap(a=>a.spans.map(x=>x.start)));
+ const high=Math.max(low+1,...d.agents.flatMap(a=>a.spans.map(x=>x.end||(x.state==='live'?snap.now:x.last))));
+ const pct=t=>Math.min(100,Math.max(0,100*(t-low)/(high-low)));
+ let s='<section class="panel lanes"><div class="cap split"><h2>并行时间线</h2><div class="legend"><i></i>工具或进度<i class="sq"></i>通信或成果　点击代理筛选</div></div>';
+ d.agents.forEach((a,i)=>{
+ const bars=a.spans.map(p=>{
+ const l=pct(p.start),r=pct(p.end||(p.state==='live'?snap.now:p.last));
+ return '<i class="bar '+p.state+'" style="left:'+Math.min(99.7,l)+'%;width:'+Math.max(.25,r-l)+'%" title="'+clock(p.start)+' — '+(p.end?clock(p.end):label[p.state])+'"></i>';
+ }).join('');
+ const ticks=d.events.filter(e=>e.src===a.id||e.dst===a.id).slice(-280).map(e=>'<i class="tick '+e.kind+'" style="left:'+pct(e.at)+'%" title="'+clock(e.at)+' · '+(e.kind==='tool'?esc(e.text):kind[e.kind])+'"></i>').join('');
+ s+='<button class="lane '+(selected===a.id?'sel':'')+'" style="'+tone(i)+'" '+attr('filter',a.id)+'>'+who(a,i)+'<span class="axis">'+bars+ticks+'</span><span class="num">'+duration(elapsed(a))+'</span>'+pill(phase(a))+'</button>';
+ });
+ return s+'<div class="lane scaleRow"><span></span><div class="scale">'+[0,.25,.5,.75,1].map(x=>'<span>'+clock(low+(high-low)*x)+'</span>').join('')+'</div></div></section>';
+}
+function usageView(d){
+ const fields=['input_tokens','cached_input_tokens','output_tokens','total_tokens'];
+ const row=(a,i)=>'<div class="usage">'+(i<0?'<b>本轮合计'+(d.partial?'*':'')+'</b>':who(a,i))+fields.map((f,k)=>'<span class="num">'+int(a.usage?.[f])+(k===3&&i>=0&&total(d)?'<div class="track"><i style="background:'+colors[i%colors.length][0]+';width:'+100*(total(a)||0)/total(d)+'%"></i></div>':'')+'</span>').join('')+'</div>';
+ return '<div class="scroll"><div class="usewrap"><div class="usage h"><span>代理</span><span>输入</span><span>其中缓存</span><span>输出</span><span>总 Tokens</span></div>'+d.agents.map(row).join('')+row(d,-1)+'</div></div><p class="muted pad"><b>整个对话累计 '+int(d.cumulative)+' tokens</b>（含历史子代理，按最新记录统计）。上表仅统计选中轮次，缓存已计入输入。多次调用会重复使用上下文，合计可能高于上下文窗口。'+(d.partial?' * 部分线程没有用量记录，合计仅含已上报部分。':'')+'</p>';
+}
+function activity(d){
+ const people=d.agents;
+ const whoId=id=>{const i=people.findIndex(a=>a.id===id);return who(people[i],i,true)};
+ const events=d.events.filter(e=>!selected||selected===e.src||selected===e.dst);
+ const tabs={all:['全部动态',events],result:['任务成果',events.filter(e=>e.kind==='result')],tool:['工具调用',events.filter(e=>e.kind==='tool')],msg:['代理通信',events.filter(e=>e.kind==='msg'||e.kind==='task'||(e.kind==='result'&&e.dst))],usage:['Token 用量',[]]};
+ let s='<section class="panel"><div class="tabs">'+Object.entries(tabs).map(([key,[title,ev]])=>'<button class="'+(filter===key?'on':'')+'" '+attr('tab',key)+'>'+title+(key!=='usage'?'<small>'+ev.length+'</small>':'')+'</button>').join('')+'</div>';
+ if(filter==='usage')return s+usageView(d)+'</section>';
+ let list=tabs[filter][1];
+ s+='<div class="filters">'+[{id:'',name:'所有代理'},...people].map(a=>'<button class="chip '+(selected===a.id?'on':'')+'" '+attr('filter',a.id)+'>'+esc(a.name)+'</button>').join('')+'<span class="muted">最新在前</span></div>';
+ if(filter==='tool'&&list.length){
+  const names=new Map();
+  for(const ev of list)names.set(ev.text,(names.get(ev.text)||0)+1);
+  s+='<div class="filters">'+[...names].sort((a,b)=>b[1]-a[1]).slice(0,18).map(([t,n])=>'<button class="chip '+(scope===t?'on':'')+'" '+attr('scope',t)+'>'+esc(t)+' × '+n+'</button>').join('')+(scope?'<button class="chip" data-action="scope">全部工具</button>':'')+'</div>';
+  if(scope)list=list.filter(e=>e.text===scope);
+ }
+ if(!list.length)s+='<div class="empty">'+({tool:'当前筛选下还没有工具调用记录',result:'尚未收到最终答复，进度消息可在全部动态中查看',msg:'当前筛选下没有可见的代理通信'}[filter]||'等待新的公开活动')+'</div>';
+ for(const e of list.slice(-limit).reverse()){
+ const id=e.at+'-'+e.src+'-'+e.kind, open=expanded.has(id);
+ let text=e.text;
+ let heading='';
+ if(e.kind==='tool'){
+  heading='<span class="evtitle">'+esc(text)+'</span>'+pill(e.status)+'<span class="muted">'+(e.end?duration(e.end-e.at):'')+'</span>';text='';
+ }else if(e.kind==='task')heading=text?'<span class="muted">任务标签</span>':'<span class="muted">已分派任务，未提供正文</span>';
+ else if(e.kind==='msg')heading='<span class="muted">记录了发送动作，未提供正文</span>';
+ const long=text.length>90||text.split('\n').length>2;
+ s+='<article class="ev"><time>'+clock(e.at)+'</time><div style="min-width:0"><div class="line">'+whoId(e.src)+(e.dst?'<span class="muted">→</span>'+whoId(e.dst):'')+'<span class="tag '+e.kind+'">'+kind[e.kind]+'</span>'+heading+'</div>'+(text?'<div class="bodytext '+(long&&!open?'fold':'')+'">'+esc(text)+'</div>':'')+(long?'<button class="more" '+attr('expand',id)+'>'+(open?'收起':'展开全文')+'</button>':'')+'</div></article>';
+ }
+ return s+(list.length>limit?'<button class="more pad" data-action="more">再看较早的记录</button>':'')+'</section>';
+}
+function render(){
+ if(!snap)return;
+ const map=!!snap.detail&&view==='flow';
+ document.body.classList.toggle('flowing',!!snap.detail);
+ const mapSpace=$('.mapViewport');
+ const sameMap=map&&mapSpace&&graphState.turn===snap.detail.run.tid;
+ const x=sameMap?mapSpace.scrollLeft:0,y=sameMap?mapSpace.scrollTop:0;
+ const questionLeft=sameMap?$('.pocketQ')?.scrollLeft:0,peerTop=sameMap?$('.peerGrid')?.scrollTop:0;
+ if(sameMap&&graphState.trace>=0)return;
+ side();
+ renderTurnNav(snap.detail);
+ const node=$('#main'),pos=node.querySelector('.tabs')?.scrollLeft||0, table=node.querySelector('.scroll')?.scrollLeft||0;
+ if(node.contains(document.activeElement)&&document.activeElement.tagName==='SELECT')return;
+ if(window.getSelection()?.toString() && node.contains(window.getSelection()?.anchorNode))return;
+ const focus=document.activeElement;
+ const remember=node.contains(focus)&&focus.dataset.action?[focus.dataset.action,focus.dataset.id]:null;
+ if(view==='replay'&&frozen&&node.querySelector('.playback')&&snap.detail?.run.tid===frozen.run.tid){
+  refreshBlock($('.deskTitle'),turnHeading(frozen));return;
+ }
+ refreshBlock(node,snap.detail?detail(snap.detail):overview());
+ if(view==='replay'&&frozen&&$('#past')&&!$('#past').hasChildNodes())seek();
+ if(map&&$('.mapViewport')){
+  $('.mapViewport').scrollLeft=x;$('.mapViewport').scrollTop=y;
+  if($('.pocketQ'))$('.pocketQ').scrollLeft=questionLeft||0;
+  if($('.peerGrid'))$('.peerGrid').scrollTop=peerTop||0;
+ }
+ if(node.querySelector('.tabs'))node.querySelector('.tabs').scrollLeft=pos;
+ if(node.querySelector('.scroll'))node.querySelector('.scroll').scrollLeft=table;
+ if(remember)[...node.querySelectorAll('button')].find(b=>b.dataset.action===remember[0]&&b.dataset.id===remember[1])?.focus({preventScroll:true});
+}
+function notify(text){
+ $('#toast').textContent=text;$('#toast').style.display='block';clearTimeout(notify.t);notify.t=setTimeout(()=>$('#toast').style.display='none',2300);
+}
+async function sync(){
+ clearTimeout(timer);
+ const v=++token;
+ controller?.abort();controller=new AbortController();
+ const abort=controller, timeout=setTimeout(()=>abort.abort(),10000);
+ try{
+  for(const [sid,when] of guarded)if(Date.now()-when>120000)guarded.delete(sid);
+  const watched=[...new Set([...pins,...(auto?[...guarded.keys()]:[])])].slice(0,20);
+  const args=new URLSearchParams({turn:page,pins:watched.join(','),auto:auto?'1':'0'});
+  const res=await fetch('/api/live?'+args,{headers:{'X-Board-Key':key},cache:'no-store',signal:controller.signal});
+  const data=await res.json();
+  if(token!==v)return;
+  if(!res.ok){if(res.status===404&&page){page='';focused='';notify('该轮次暂时不可用，已返回总览');return sync()}throw new Error(data.error||'请从启动脚本打开此页面')}
+  if(auto)for(const r of data.runs)if(r.latest&&r.status==='live')guarded.set(r.sid,Date.now());
+  if(focused&&page){
+   const head=data.runs.find(r=>r.sid===focused&&r.latest);
+   if(head&&head.tid!==page&&(view==='work'||view==='flow'&&graphState.trace<0)){resetDesk();page=head.tid;selected='';scope='';return sync()}
+  }
+  snap=data;online=true;lastUpdate=data.now;
+  $('#notice').hidden=true;$('#sync').innerHTML='<i class="dot live"></i>本机同步 · '+clock(data.now);
+  render();
+ }catch(e){
+  if(token!==v)return;
+  online=false;$('#sync').innerHTML='<i class="dot failed"></i>已断开';
+  $('#notice').hidden=false;
+  $('#notice').textContent=(e instanceof TypeError||e.name==='AbortError'?'无法连接本机服务，请确认启动窗口仍在运行。':e.message)+(lastUpdate?' 当前为 '+clock(lastUpdate)+' 的旧数据，运行状态待确认。':'')+' 每 2 秒重试。';
+  if(!snap)$('#main').innerHTML='';
+ }finally{
+  clearTimeout(timeout);
+  if(token===v)timer=setTimeout(sync,2000);
+ }
+}
+function openPage(tid='',aid='',mode='flow'){
+ if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
+ resetDesk();view=mode;
+ page=tid;selected=aid;filter='all';scope='';limit=65;expanded.clear();document.body.classList.remove('show');
+ const item=snap?.runs.find(r=>r.tid===tid);
+ focused=item?.latest?item.sid:'';
+ window.scrollTo(0,0);sync();
+}
+document.addEventListener('click',e=>{
+ const button=e.target.closest('[data-action]');
+ if(!button){if(!e.target.closest('aside'))document.body.classList.remove('show');return}
+ const action=button.dataset.action,id=button.dataset.id||'';
+ switch(action){
+ case 'home':return openPage();
+ case 'reviewPick':return openPage(id,'','review');
+ case 'pick':{
+  if(button.classList.contains('turnStop')){
+   if(id!==page)openPage(id,'',view);
+   return;
+  }
+  if(button.classList.contains('pick')){
+   const head=snap.runs.find(r=>r.tid===id),old=railMemory.get(head?.sid);
+   // A new or running turn takes priority over an old reading position.
+   if(old?.latest===id&&head.status!=='live')return openPage(old.tid);
+  }
+  return openPage(id);
+ }
+ case 'agent':return openPage(button.dataset.turn,id,'work');
+ case 'menu':document.body.classList.toggle('show');return;
+ case 'choose':document.body.classList.add('show');$('#query').focus();return;
+ case 'refresh':return sync();
+ case 'help':return $('#info').showModal();
+ case 'close':return $('#info').close();
+ case 'pin':
+  if(pins.includes(id)){pins=pins.filter(p=>p!==id);notify('已取消固定，自动模式仍会显示活跃对话')}
+  else if(pins.length<20){pins.push(id);notify('已固定到实时总览')}
+  else{notify('最多固定 20 个对话');return}
+  localStorage.setItem('pins',pins.join(','));return sync();
+ case 'tab':filter=id;scope='';limit=65;if(id==='usage')selected='';break;
+ case 'filter':selected=selected===id?'':id;scope='';limit=65;if(filter==='usage')filter='all';break;
+ case 'scope':scope=id===scope?'':id;limit=65;break;
+ case 'expand':if(expanded.has(id))expanded.delete(id);else expanded.add(id);break;
+ case 'more':limit+=65;break;
+ default: return deskAction(action,id,button);
+ }
+ render();
+});
+$('#auto').onchange=e=>{auto=e.target.checked;localStorage.setItem('auto',auto?'1':'0');guarded.clear();sync()};
+$('#query').oninput=side;
+document.addEventListener('keydown',e=>{if(e.key==='Escape')document.body.classList.remove('show')});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync()});
+// Each wire below represents one logged handoff, or one explicit user input / answer.
+// The left and right hubs are two appearances of the same primary thread.
+const graphState={choice:'',trace:-1,playing:0,zoom:1,turn:'',panel:false,wide:false,timer:0};
+const flowGlyphs={
+ flow:'M3 6h5l5 12h8M3 18h5L13 6h8M3 12h18',
+ ask:'M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2M8 10h8M8 13h4',
+ root:'M12 2 21 7v10l-9 5-9-5V7z M3 7l9 5 9-5M12 12v10M7.5 4.5l9 5v5',
+ collect:'M12 2 22 9l-10 7L2 9zM2 14l10 7 10-7M12 6v6M9 9h6',
+ end:'M6 2h8l5 5v15H5V2h1M14 2v6h5M8 13h8M8 17h5',
+ zoom:'M3 9V3h6M15 3h6v6m0 6v6h-6M9 21H3v-6',
+ tools:'M4 4l16 16M19 5l-5 5M9 15l-5 5M15 5l4-1v4M4 4l4 1-3 3z',
+ clock:'M12 7v6l4 2M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0',
+ layers:'m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5',
+ check:'m5 12 4 4 10-10',play:'M7 4v16l13-8Z',
+ file:'M7 13 15 5a3 3 0 1 1 4 4L9 19a5 5 0 0 1-7-7L13 1'
+};
+const graphIcon=(k,z=16)=>`<svg width="${z}" height="${z}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${flowGlyphs[k]}"/></svg>`;
+const graphicPalette=['#61d7fc','#ad98ff','#ffb86d','#fb8caa','#72e8bc','#79afff'];
+const agentColor=i=>graphicPalette[i%graphicPalette.length];
+const routeText=(s,n=45)=>{const chars=Array.from(textOnly(s));return esc(chars.slice(0,n).join('')+(chars.length>n?'…':''))};
+const qp=(q,i)=>i===0?'首问':'追问 '+i;
+function clearRoute(){
+ clearInterval(graphState.playing);clearTimeout(graphState.timer);
+ Object.assign(graphState,{choice:'',trace:-1,playing:0,zoom:1,turn:'',panel:false,wide:false,timer:0});
+}
+function routeModel(d){
+ const stats=Routes.compute(d),root=d.run.sid,people=d.agents,questions=d.questions||[];
+ const name=id=>people.find(a=>a.id===id)?.name||'未标注的线程';
+ const person=id=>people.findIndex(a=>a.id===id);
+ const trace=questions.map((q,i)=>({at:q.at,k:'q'+i,from:'你',to:'主代理',caption:qp(q,i),body:q.text,qn:i}));
+ // Keep primary handoffs and peer traffic in separate layout regions. A peer
+ // link's geometric midpoint can lie inside any intervening agent's card.
+ const linksByIndex=new Map(),lanes=new Map(),pairs=new Map();
+ for(const [i,link] of stats.links.entries()){
+  for(const j of link.indices)linksByIndex.set(j,i);
+  const edge={...link,ref:'l'+i};
+  if(link.src===root||link.dst===root){
+   const outgoing=link.src===root,index=person(outgoing?link.dst:link.src)-1;
+   const key=index+(outgoing?'out':'in');
+   if(!lanes.has(key))lanes.set(key,{index,outgoing,edges:[]});
+   lanes.get(key).edges.push(edge);
+  }else{
+   const from=person(link.src)-1,to=person(link.dst)-1;
+   const a=Math.min(from,to),b=Math.max(from,to),key=a+':'+b;
+   if(!pairs.has(key))pairs.set(key,{a,b,edges:[]});
+   pairs.get(key).edges.push({...edge,reverse:from===b});
+  }
+ }
+ const order={task:0,result:1,msg:2};
+ for(const lane of lanes.values())lane.edges.sort((a,b)=>order[a.kind]-order[b.kind]);
+ const peers=[...pairs.values()].sort((x,y)=>x.a-y.a||x.b-y.b);
+ for(const pair of peers)pair.edges.sort((a,b)=>a.reverse-b.reverse||order[a.kind]-order[b.kind]);
+ const toolStacks=stats.agents[0]?.tools||[];
+ for(const [j,e] of d.events.entries()){
+  const f=stats.finals.includes(j);
+  if(!f&&!linksByIndex.has(j)&&!(people.length===1&&['tool','progress'].includes(e.kind)))continue;
+  let k=f?'answer':linksByIndex.has(j)?'l'+linksByIndex.get(j):'root';
+  if(e.kind==='tool')k='t'+toolStacks.findIndex(t=>t.indices.includes(j));
+  trace.push({at:e.at,k,from:name(e.src),to:f?'你':e.dst?name(e.dst):e.text,caption:f?'最终答复':e.kind==='result'?'交回成果':kind[e.kind],body:e.text,event:j});
+ }
+ trace.sort((a,b)=>a.at-b.at);
+ return {stats,people,root,questions,trace,name,lanes,peers,toolStacks,d};
+}
+function compactGraph(m){
+ const {questions,d,people,stats}=m;
+ const pair=m.peers.find(p=>p.edges.some(e=>e.ref===graphState.choice));
+ const cell=(key,t,small,c='#64e0cb')=>'<button '+attr('inspect',key)+' style="--route:'+c+'" class="miniStop '+(graphState.choice===key?'picked':pair&&(key==='a'+pair.a||key==='a'+pair.b)?'linked':'')+'"><b>'+t+'</b><span>'+small+'</span></button>';
+ const steps=questions.map((x,i)=>cell('q'+i,qp(x,i)+' · '+clock(x.at),routeText(x.text||'仅附件',28),'#8dc5ff')).join('');
+ const subs=people.slice(1).map((a,i)=>{
+   const item=stats.agents[i+1], toolCount=item.tools.reduce((n,t)=>n+t.count,0);
+   const edges=[...m.lanes.values()].filter(l=>l.index===i).flatMap(l=>l.edges);
+   return '<div>'+cell('a'+i,esc(a.name),label[phase(a)]+' · '+toolCount+' 次工具',agentColor(i))+
+   '<div class="miniEdges">'+edges.map(l=>'<button '+attr('inspect',l.ref)+' class="'+(graphState.choice===l.ref?'picked':'')+'">'+esc(m.name(l.src))+' → '+esc(m.name(l.dst))+' · '+kind[l.kind]+' '+l.count+'</button>').join('')+'</div></div>';
+ }).join('');
+ const output=stats.finals.at(-1);
+ return '<div class="pocket"><div class="pocketQ">'+steps+'</div><span>↓</span>'+cell('root','主代理','接收提问 · '+label[phase(people[0])])+
+  (subs?'<div class="miniAgents">'+subs+'</div>'+cell('merge','主代理汇合',stats.agents[0].received.length+' 条接收记录'):'')+
+  (output!=null?'<span>↓</span>'+cell('answer','最终答复',routeText(d.events[output].text,50)):'<span>尚无最终答复记录</span>')+'</div>';
+}
+function graphMap(m){
+ if(innerWidth<=740&&graphState.zoom===1)return compactGraph(m);
+ const {stats,people,root,questions,d,trace,lanes,peers}=m;
+ const agents=people.slice(1),subs=agents.length>0,rows=subs?agents:m.toolStacks.slice(0,5);
+ const h=Math.max(318,rows.length*100+36,questions.length*67+34),cy=h/2,w=1220;
+ const pos=(i,n,step)=>cy+(i-(n-1)/2)*step,ay=i=>pos(i,rows.length,Math.min(110,(h-22)/Math.max(rows.length,1))),qy=i=>pos(i,questions.length,Math.min(83,(h-18)/Math.max(questions.length,1)));
+ const state=graphState,choice=state.choice,focus=trace[state.trace];
+ const mainC='#49e4dc',outC='#7ff3b6',inC='#7bb6ff';
+ let paths='',chips='',nodes='';
+ const curved=(x,y,u,v)=>`M${x} ${y} C${x+(u-x)*.46} ${y} ${u-(u-x)*.46} ${v} ${u} ${v}`;
+ const dispatch=316,merge=940,left=512,right=746;
+ let uid=0;
+ // Spread hub contacts over an arc. Place inward arrowheads on each
+ // sender's straight segment, where the rows still have full separation.
+ const port=(i,n)=>{const dy=(i-(n-1)/2)*Math.min(20,68/Math.max(1,n-1));return {dx:Math.sqrt(52**2-dy**2),y:cy+dy}};
+ const towardHub=(x,y,hub,p)=>`H${x} C${x+22} ${y} ${hub-p.dx-22} ${p.y} ${hub-p.dx} ${p.y}`;
+ function wire(key,path,color,adjacent=[],dashed=false,caption='',marker='end'){
+  const lit=choice===key||adjacent.includes(choice);
+  const linkId='pipe'+(uid++);
+  const animation=lit&&(state.playing||focus?.k===key);
+  paths+=`<g style="--route:${color}" class="wire ${lit?'lit':choice?'quiet':''}" ${attr('inspect',key)}><title>${esc(caption||'查看传递记录')}</title>
+   <path d="${path}" class="shadowline"/>
+   <defs><marker id="head${linkId}" orient="auto" markerWidth="7" markerHeight="7" refX="6" refY="3.5" markerUnits="userSpaceOnUse"><path d="M0 0L7 3.5 0 7 1.3 3.5Z" fill="${color}"/></marker></defs>
+   <path id="${linkId}" d="${path}" class="channel" marker-${marker}="url(#head${linkId})" ${dashed?'stroke-dasharray="5 6"':''}/>
+   <path d="${path}" class="hitArea"/>
+   ${animation?`<circle r="4" fill="#fff"><animateMotion dur="1.35s" repeatCount="indefinite" path="${path}"/></circle>`:''}
+   </g>`;
+ }
+ function count(key,x,y,label,color,description){
+  const width=Math.min(76,Math.max(44,Array.from(label).reduce((v,c)=>v+(c.charCodeAt(0)>255?12:7),0)+14));
+  chips+=`<g class="routePill ${choice===key?'picked':''}" ${attr('inspect',key)} style="--route:${color}" transform="translate(${x},${y})"><title>${esc(description)}</title><rect x="-${width/2}" y="-11" width="${width}" height="22" rx="11"/><text y="4" text-anchor="middle">${esc(label)}</text></g>`;
+ }
+ function place(key,x,y,width,height,color,html,extra=''){
+  nodes+=`<button ${attr('inspect',key)} class="station ${choice===key?'picked':''} ${extra}" style="--route:${color};left:${100*x/w}%;top:${100*y/h}%;width:${100*width/w}%;height:${100*height/h}%">${html}</button>`;
+ }
+ function core(key,x,c,icon,title,info){
+  const orbit=`<svg viewBox="0 0 120 120" class="orbit" aria-hidden="true">
+  <circle cx="60" cy="60" r="54" stroke-dasharray="1 6"/><circle cx="60" cy="60" r="46" stroke-dasharray="90 9 7 15 40 38" stroke-width="1.5"/>
+  <circle cx="60" cy="60" r="37" class="planet"/><path d="M60 2v8M60 110v8M2 60h8M110 60h8" stroke-width="2"/></svg>`;
+  place(key,x-70,cy-60,140,120,c,`${orbit}${graphIcon(icon,37)}<span class="hubLabel">${title}<small>${esc(info)}</small></span>`,'hub');
+ }
+ questions.forEach((q,i)=>{
+   const y=qy(i),key='q'+i;
+   wire(key,`M210 ${y} `+towardHub(228,y,dispatch,port(i,questions.length)),inC,['root'],false,qp(q,i),'mid');
+   place(key,13,y-27,197,54,inC,`<span class="qHead">${graphIcon('ask',13)}${qp(q,i)} <time>${clock(q.at)}</time>${q.attachments?graphIcon('file',12):''}</span><strong>${esc(textOnly(q.text)||'仅附件')}</strong>`,'bubble');
+ });
+ if(!questions.length)place('root',15,cy-26,185,52,inC,'未记录提问正文','bubble');
+ core('root',dispatch,mainC,'root','主代理',subs?'分派与协调':'执行任务');
+ const answers=stats.finals.map(i=>d.events[i]);
+ const replies=stats.links.filter(l=>l.dst===root&&l.kind==='result').reduce((s,x)=>s+x.count,0);
+ if(subs){
+  // Fixed label columns with 26-unit sockets. The curves end before the
+  // labels, so even a very tall fan of links never runs through another tag.
+  for(const {index:i,outgoing,edges} of lanes.values()){
+   const c=agentColor(i);
+   edges.forEach((link,k)=>{
+    const y=ay(i)+(k-(edges.length-1)/2)*26;
+    const p=port(i+(k-(edges.length-1)/2)*.32,agents.length);
+    const path=outgoing
+     ?curved(dispatch+p.dx,p.y,left-91,y)+' H'+left
+     :`M${right} ${y} `+towardHub(right+98,y,merge,p);
+    const tag=link.kind==='result'?'交付':kind[link.kind],n=link.count;
+    const description=m.name(link.src)+' → '+m.name(link.dst)+' · '+tag+' '+n+' 次';
+    wire(link.ref,path,c,['a'+i,outgoing?'root':'merge'],link.kind==='msg',description,outgoing?'end':'mid');
+    count(link.ref,outgoing?left-49:right+49,y,tag+(n>1?' '+(n>9999?compact(n):n):''),c,description);
+   });
+  }
+  const pair=peers.find(p=>p.edges.some(e=>e.ref===choice));
+  agents.forEach((a,i)=>{
+   const c=agentColor(i),v=stats.agents[i+1],status=phase(a);
+   const num=v.tools.reduce((s,t)=>s+t.count,0);
+   place('a'+i,left,ay(i)-34,right-left,68,c,`<span class="agentSymbol">${avatar(i+1)}<i class="${status}">${status==='done'?'✓':status==='live'?'':'!'}</i></span><span class="agentInfo"><strong>${esc(a.name)}</strong><span>${esc(a.note||a.alias||label[status])}</span><small>${num} 次工具　${v.results.length} 份答复</small></span>`,'processor'+(pair&&(pair.a===i||pair.b===i)?' linked':''));
+  });
+ }else if(rows.length){
+  rows.forEach((t,i)=>{
+   const c=agentColor(i),key='t'+i;
+   const p=port(i,rows.length);
+   wire(key,curved(dispatch+p.dx,p.y,left,ay(i)),c,['root']);
+   if(t.indices.some(ix=>['done','failed','stopped'].includes(d.events[ix].status)))wire(key,curved(right,ay(i),merge-p.dx,p.y),c,['merge']);
+   place(key,left,ay(i)-29,right-left,58,c,`${graphIcon('tools',21)}<span class="agentInfo"><strong>${esc(t.name)}</strong><small>${t.count} 次调用 · ${t.failed} 次失败</small></span>`,'processor');
+  });
+ }else{
+  if(answers.length)wire('root',curved(dispatch+52,cy,merge-52,cy),mainC,['merge']);
+  place('root',489,cy-24,277,48,mainC,'本轮由主代理直接处理','bubble');
+ }
+ core('merge',merge,outC,'collect','主代理',subs?'汇合 · '+replies+' 份成果':'整理答复');
+ if(answers.length)wire('answer',curved(merge+52,cy,1036,cy),outC,['merge']);
+ const lastAnswer=answers.at(-1),finalStatus=phase(people[0]);
+ place('answer',1036,cy-73,171,146,outC,`<span class="answerTop">${graphIcon('end',22)}${lastAnswer?'最终答复':finalStatus==='live'?'等待答复':'未见答复'}</span><span class="answerCopy">${lastAnswer?routeText(lastAnswer.text,70):finalStatus==='live'?'主代理仍在工作，提交后这里会亮起。':'本轮没有记录最终答复。'}</span><small>${lastAnswer?clock(lastAnswer.at)+'　查看 ↗':label[finalStatus]}</small>`,'answer '+(lastAnswer?'':'noanswer'));
+ const titles=['你的提问','分派','子代理','汇合','交付'];
+ const heads=[108,dispatch,(left+right)/2,merge,1121].map((x,i)=>`<span style="left:${100*x/w}%"><b>0${i+1}</b> ${!subs&&i===1?'处理':!subs&&i===2?'工具 · 前五项':titles[i]}</span>`).join('');
+ const board=`<div class="routeArea" style="--boardH:${h};min-width:${Math.round(Math.max(880,state.zoom*985))}px;width:${state.zoom*100}%"><div class="routeLabels">${heads}</div><div class="net">
+ <svg viewBox="0 0 ${w} ${h}" class="roads" aria-hidden="true">${paths}${chips}</svg>${nodes}</div></div>`;
+ return board;
+}
+function routeDetail(m){
+ const {stats,people,root,questions,d,trace,name}=m,s=graphState,key=s.choice|| (questions.length?'q0':'root');
+ const num=Number(key.slice(1)),atIndex=trace[s.trace];
+ let headline='',sub='',copy='',extra='',index=0,jump='',right='';
+ const button=(a,id,t)=>`<button class="pathButton" ${attr(a,id)}>${t}</button>`;
+ const list=(idxs)=>idxs.slice().reverse().map(j=>{
+   const e=d.events[j];
+   return `<button class="pathLine" ${attr('event',j)}><time>${clock(e.at)}</time><span>${esc(e.text?textOnly(e.text):eventName(e,d))}</span>↗</button>`;
+ }).join('');
+ if(key.startsWith('q')){
+  const q=questions[num];if(!q)return '';
+  headline=qp(q,num)+' · '+clock(q.at);
+  sub='你　→　主代理';
+  copy=esc(q.text||'仅附件')+(q.attachments?'　'+q.attachments+' 个附件':'');
+  const next=questions[num+1]?.at||Infinity;
+  const events=d.events.map((e,i)=>({e,i})).filter(({e})=>e.at>=q.at&&e.at<next);
+  const count=k=>events.filter(x=>x.e.kind===k).length;
+  const opts=events.filter(x=>x.e.kind!=='tool').map(x=>x.i);
+  right=`<h4>${next===Infinity?'此后至本轮结束或当前':'到下一条追问前'} · 按时间统计</h4><p>${count('task')} 次分派　${count('tool')} 次工具调用　${count('result')} 份答复</p>${list(opts.slice(0,2).reverse())}`;
+  jump=button('traceFrom',trace.findIndex(t=>t.k===key),'从这条提问追踪 →');
+ }else if(key.startsWith('l')){
+  const link=stats.links[num];if(!link)return '';
+  headline=name(link.src)+' → '+name(link.dst);
+  sub=link.kind==='result'?'交回成果':kind[link.kind];
+  const j=atIndex?.k===key?atIndex.event:link.indices.at(-1);
+  copy=esc(d.events[j].text||(link.kind==='task'?'本地记录没有提供任务正文。':'本地记录只包含联络方向和时间，无法确认消息内容或已读状态。'));
+  right='<h4>'+link.count+' 条记录 · '+clock(link.first)+' 至 '+clock(link.last)+'</h4>'+list(link.indices);
+  jump=button('event',j,'查看事件前后 ↗');
+ }else if(key==='answer'){
+  headline='主代理 → 你';sub='最终答复';
+  if(stats.finals.length){const j=stats.finals.at(-1);copy=esc(d.events[j].text);jump=button('event',j,'展开完整答复 ↗')}
+  else copy='等待本轮主代理的最终答复。';
+  right='<h4>本轮答复</h4>'+list(stats.finals);
+ }else if(key==='merge'){
+  headline='子代理交回的成果';sub='主代理 · 汇合';
+  const ix=stats.agents[0].received.filter(i=>d.events[i].kind==='result');
+  copy=ix.length?'共收到 '+ix.length+' 份公开答复。点右侧记录查看每次交付。':'本轮尚无子代理交回的成果记录。';
+  right=list(ix);jump=button('view','review','查看复盘 →');
+ }else if(key[0]==='t'){
+  const t=m.toolStacks[num];if(!t)return '';
+  headline=t.name;sub='主代理 · 工具调用';copy=t.count+' 次调用，其中 '+t.failed+' 次失败。';right=list(t.indices);jump=button('byTool',t.name,'筛选此工具 ↗');
+ }else{
+  index=key==='root'?0:num+1;
+  const a=people[index],info=stats.agents[index];if(!a)return '';
+  headline=a.name+' · '+label[phase(a)];sub=a.note||a.alias||'任务协调';
+  const output=info.results.at(-1)??info.progress.at(-1);
+  copy=output!=null?esc(d.events[output].text):'还没有可显示的公开答复。';
+  right=`<h4>${info.sent.length} 次发出 · ${info.received.length} 次接收 · ${info.failed} 次工具失败</h4>`+
+   info.tools.slice(0,5).map(t=>`<button class="pathLine" ${attr('agentTool',index)} data-tool="${esc(t.name)}"><span>${esc(t.name)}</span><b>${t.count} 次</b> ↗</button>`).join('');
+  jump=button('agentLog',a.id,'查看该代理的记录 ↗')+(output!=null?button('event',output,'展开答复 ↗'):'');
+ }
+ return `<div class="routeNotes"><section><div class="routeMinor">${esc(sub)}</div><h3>${esc(headline)}</h3><div class="routeCopy">${copy}</div><div class="routeJump">${jump}</div></section><section>${right||'<p>当前节点暂无其他记录</p>'}</section></div>`;
+}
+function peerList(m){
+ if(!m.peers.length)return '';
+ const active=graphState.choice;
+ const endpoint=i=>{
+  const name=esc(m.people[i+1].name);
+  return `<span class="peerName" style="--route:${agentColor(i)}" title="${name}">${avatar(i+1)}<b>${name}</b></span>`;
+ };
+ let total=0;
+ const cards=m.peers.map(({a,b,edges})=>{
+  const selected=edges.some(l=>l.ref===active);
+  const relevant=active==='a'+a||active==='a'+b;
+  const arrows=edges.map(l=>{
+   total+=l.count;
+   const caption=kind[l.kind]+' '+int(l.count);
+   const desc=esc(m.name(l.src)+' → '+m.name(l.dst)+' · '+caption+' 次');
+   return `<button class="peerEdge${l.reverse?' reverse':''}" ${attr('inspect',l.ref)} aria-pressed="${active===l.ref}" style="--route:${agentColor(l.reverse?b:a)}" title="${desc}" aria-label="${desc}"><i></i><span>${caption}</span><i></i></button>`;
+  }).join('');
+  return `<div class="peerPair${selected?' selected':relevant?' related':''}">${endpoint(a)}<div class="peerTracks">${arrows}</div>${endpoint(b)}</div>`;
+ }).join('');
+ return `<section class="peerList" aria-label="子代理之间的通信"><div class="peerTitle">${graphIcon('flow',16)}<b>子代理通信</b><span>${m.peers.length} 组 · ${int(total)} 条</span><small>点击箭头查看记录</small></div><div class="peerGrid">${cards}</div></section>`;
+}
+function traceStrip(m){
+ const s=graphState,seq=m.trace,current=seq[s.trace];
+ const title=current?`<time>${clock(current.at)}</time> ${esc(current.from)} → ${esc(current.to)} <em>${current.caption}</em>`:'按时间逐步查看提问、分派、联络和答复';
+ return `<div class="pathPlayer"><div class="pathKeys"><button class="step" data-action="graphPrev" aria-label="上一条">‹</button><button class="traceBtn" data-action="graphPlay">${s.playing?'Ⅱ　暂停':graphIcon('play',13)+(s.trace<0?'追踪流转':s.trace===seq.length-1?'重新追踪':'继续')}</button><button class="step" data-action="graphNext" aria-label="下一条">›</button></div>
+ <div class="pathSeek"><div class="pathCaption"><span>${title}</span><span>${current?s.trace+1+' / '+seq.length:seq.length+' 个节点事件'}</span></div>
+ <input id="routeSlider" aria-label="选择流转事件" type="range" min="0" max="${Math.max(0,seq.length-1)}" value="${Math.max(s.trace,0)}" ${seq.length?'':'disabled'}></div>
+ <button class="traceReset" data-action="graphReset">${s.trace<0?'显示全图':'退出追踪'}</button></div>`;
+}
+function flowScreen(d){
+ const m=routeModel(d),s=graphState;
+ if(s.turn!==d.run.tid){clearRoute();s.turn=d.run.tid}
+ return `<div class="mapShell"><section class="atlas">${turnHeading(d)}
+ <div class="mapViewport">${graphMap(m)}</div>
+ ${peerList(m)}
+ <div class="routeKey"><span><i></i>提问 / 分派 / 交付</span><span><i class="dash"></i>代理联络</span><span>两个主代理图标代表同一线程</span><span>点节点与连线可查看详情 ↓</span></div>
+ ${traceStrip(m)}</section>${routeDetail(m)}</div>`;
+}
+function plotRoute(){
+ if(!snap?.detail||view!=='flow')return;
+ const m=routeModel(snap.detail),el=$('.mapViewport');if(!el)return;
+ const left=el.scrollLeft,top=el.scrollTop,qLeft=$('.pocketQ')?.scrollLeft||0,peerTop=$('.peerGrid')?.scrollTop||0;
+ el.innerHTML=graphMap(m);el.scrollLeft=left;el.scrollTop=top;
+ if($('.pocketQ'))$('.pocketQ').scrollLeft=qLeft;
+ if($('.peerList'))$('.peerList').outerHTML=peerList(m);
+ if($('.peerGrid'))$('.peerGrid').scrollTop=peerTop;
+ $('.routeNotes').outerHTML=routeDetail(m);
+ if(document.activeElement?.id!=='routeSlider')$('.pathPlayer').outerHTML=traceStrip(m);
+ else $('.pathCaption').outerHTML=new DOMParser().parseFromString(traceStrip(m),'text/html').querySelector('.pathCaption').outerHTML;
+}
+function stopRoute(){clearInterval(graphState.playing);graphState.playing=0}
+function followFlow(i,move=true){
+ const s=graphState,seq=routeModel(snap.detail).trace;
+ if(!seq.length){stopRoute();notify('本轮还没有可追踪的事件');return}
+ s.trace=Math.max(0,Math.min(i,seq.length-1));s.choice=seq[s.trace].k;
+ if(s.trace===seq.length-1)stopRoute();
+ plotRoute();
+ const hit=$('.mapViewport .picked')||$('.peerEdge[aria-pressed=true]')||$('.wire.lit');
+ // Keep the selected question or contact in view without scrolling the
+ // document away from the playback controls, including during slider input.
+ for(const pane of [hit?.closest('.pocketQ'),hit?.closest('.mapViewport'),hit?.closest('.peerGrid')]){
+  if(!pane)continue;
+  const box=pane.getBoundingClientRect(),target=hit.getBoundingClientRect();
+  const x=target.left<box.left||target.right>box.right?(target.left+target.right-box.left-box.right)/2:0;
+  const y=target.top<box.top||target.bottom>box.bottom?(target.top+target.bottom-box.top-box.bottom)/2:0;
+  if(x||y)pane.scrollBy({left:x,top:y,behavior:move?'smooth':'instant'});
+ }
+}
+function playRoute(i){
+ stopRoute();
+ graphState.playing=setInterval(()=>followFlow(graphState.trace+1),1650);
+ followFlow(i);
+}
+function graphAction(action,id,button){
+ const s=graphState,el=$('.mapViewport');
+ if(view!=='flow')return;
+ switch(action){
+ case 'zoomIn':case 'zoomNormal':case 'zoomOut':s.zoom=action==='zoomNormal'?1:Math.min(2,Math.max(.65,s.zoom+(action==='zoomIn'?.15:-.15)));plotRoute();$('[data-action=zoomNormal]').textContent=Math.round(s.zoom*100)+'%';return;
+ case 'fullMap':if(document.fullscreenElement)document.exitFullscreen();else document.body.requestFullscreen().catch(()=>notify('当前浏览器不支持全屏'));return;
+ case 'inspect':stopRoute();s.trace=-1;s.choice=s.choice===id?'':id;plotRoute();if(s.choice&&$('.routeNotes').getBoundingClientRect().top>innerHeight-125)$('.routeNotes').scrollIntoView({block:'end',behavior:'smooth'});return;
+ case 'graphReset':stopRoute();s.choice='';s.trace=-1;plotRoute();return;
+ case 'traceFrom':return playRoute(+id);
+ case 'graphPlay':if(s.playing){stopRoute();plotRoute();return}
+  return playRoute(s.trace===routeModel(snap.detail).trace.length-1?0:Math.max(s.trace,0));
+ case 'graphPrev':case 'graphNext':stopRoute();return followFlow(s.trace+(action==='graphNext'?1:-1));
+ case 'agentTool':showLogs('tool',snap.detail.agents[+id].id,button.dataset.tool);return;
+ case 'agentLog':showLogs('all',id);return;
+ }
+}
+matchMedia('(max-width:740px)').addEventListener('change',()=>{if(view==='flow'&&snap?.detail)plotRoute()});
+document.addEventListener('input',e=>{if(e.target.id==='routeSlider'){stopRoute();followFlow(+e.target.value,false)}});
+document.addEventListener('change',e=>{if(e.target.id==='routeSlider'){e.target.blur();plotRoute()}});
+// Draw the selected turn on a detached canvas. Never capture the browser,
+// sidebar, highlighted event, current zoom or scroll position.
+async function exportFlowPng(m) {
+ const {people,questions,stats,peers,lanes,d,root}=m,run=d.run;
+ const agents=people.slice(1),delegated=agents.length>0;
+ const rows=delegated?agents:m.toolStacks.slice(0,5);
+ const answer=d.events[stats.finals.at(-1)],status=phase(people[0]);
+ const replies=sum(stats.links,l=>l.dst===root&&l.kind==='result'?l.count:0);
+ const tools=sum(stats.agents,a=>sum(a.tools,t=>t.count));
+ const width=1640,margin=38,top=155;
+ const chartH=Math.max(330,questions.length*106,rows.length*122),cy=top+chartH/2;
+ const columns=Math.min(3,peers.length),groups=[];
+ for(let i=0;i<peers.length;i+=columns){
+  const items=peers.slice(i,i+columns);
+  groups.push({items,height:Math.max(88,...items.map(p=>p.edges.length*28+26))});
+ }
+ const footer=top+chartH+22+(peers.length?60+sum(groups,g=>g.height+12):0);
+ const height=footer+63;
+ // Cap both dimensions and memory even for unusually large collaborations.
+ const scale=Math.min(2,Math.sqrt(16_000_000/(width*height)),16000/height);
+ if(scale<.6)throw new RangeError('本轮记录过多，无法生成清晰的单张 PNG，请改用 Markdown 或 CSV。');
+ const canvas=document.createElement('canvas');
+ canvas.width=Math.ceil(width*scale);canvas.height=Math.ceil(height*scale);
+ const ctx=canvas.getContext('2d',{alpha:false});
+ if(!ctx)throw new Error('当前浏览器无法创建图像画布。');
+ ctx.scale(scale,scale);
+ const white='#eaf2ff',muted='#9bb3cb',mint='#61ead7',green='#85f5bc',blue='#84bfff';
+ const box=(x,y,w,h,r,fill,stroke)=>{
+  ctx.beginPath();ctx.roundRect(x,y,w,h,r);
+  if(fill){ctx.fillStyle=fill;ctx.fill()}
+  if(stroke){ctx.lineWidth=1.25;ctx.strokeStyle=stroke;ctx.stroke()}
+ };
+ const icon=(name,x,y,size,color)=>{
+  ctx.save();ctx.translate(x-size/2,y-size/2);ctx.scale(size/24,size/24);
+  ctx.lineJoin=ctx.lineCap='round';ctx.lineWidth=1.7;ctx.strokeStyle=color;
+  ctx.stroke(new Path2D(flowGlyphs[name]));ctx.restore();
+ };
+ // Wrap by measured width, with an ellipsis on the last preview line.
+ function write(value,x,y,size,color,max,align='left',bold=false,lines=1){
+  ctx.font=(bold?'600 ':'400 ')+size+'px "Segoe UI","Microsoft YaHei UI",sans-serif';
+  ctx.textBaseline='middle';ctx.textAlign=align;ctx.fillStyle=color;
+  const chars=Array.from(String(value??'').replace(/\s+/g,' ').trim());
+  let from=0;
+  for(let line=0;line<lines&&from<chars.length;line++){
+   let end=from,str='';
+   while(end<chars.length&&ctx.measureText(str+chars[end]).width<=max)str+=chars[end++];
+   if(line===lines-1&&end<chars.length){
+    while(end>from&&ctx.measureText(str+'…').width>max)str=chars.slice(from,--end).join('');
+    str+='…';
+   }
+   ctx.fillText(str,x,y+line*Math.round(size*1.4),max);
+   from=end;
+  }
+ }
+ const center=(s,x,y,size,c,max,bold=false)=>write(s,x,y,size,c,max,'center',bold);
+ const arrow=(x,y,c,dir=1)=>{
+  ctx.fillStyle=c;ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x-9*dir,y-4.5);
+  ctx.lineTo(x-7*dir,y);ctx.lineTo(x-9*dir,y+4.5);ctx.fill();
+ };
+ const path=(commands,c,dashed=false)=>{
+  const p=new Path2D(commands);
+  ctx.lineWidth=6;ctx.strokeStyle=c+'15';ctx.stroke(p);
+  ctx.lineWidth=1.9;ctx.strokeStyle=c+'d2';
+  if(dashed)ctx.setLineDash([6,5]);
+  ctx.stroke(p);ctx.setLineDash([]);
+ };
+ const bg=ctx.createLinearGradient(0,0,width,height);
+ bg.addColorStop(0,'#0c1e32');bg.addColorStop(1,'#081423');
+ ctx.fillStyle=bg;ctx.fillRect(0,0,width+1,height+1);
+ ctx.fillStyle='#37526b60';
+ for(let y=162;y<top+chartH;y+=22)for(let x=margin;x<=width-margin;x+=22)ctx.fillRect(x,y,1.6,1.6);
+ const divider=y=>box(margin,y,width-2*margin,1,0,'#284057');
+ box(margin,27,61,61,15,'#10363f','#32696e');
+ if(m.round)center(pad(m.round),margin+30,58,25,mint,52,true);
+ else icon('flow',margin+30,58,32,mint);
+ write(['提问流转',run.project,stamp(run.start),label[status]].filter(Boolean).join('    /    '),118,39,15,muted,900);
+ write(textOnly(run.title||run.preview||questions[0]?.text)||'提问流转',118,73,25,white,950,'left',true);
+ write('协作现场   /   CODEX',width-margin,40,15,mint,430,'right',true);
+ write(questions.length+' 条提问     ·     '+agents.length+' 个子代理     ·     '+tools+' 次工具调用',
+       width-margin,75,17,white,490,'right');
+ divider(108);
+ const dispatch=462,merge=1214,left=686,right=988;
+ const stages=['你的提问',delegated?'分派':'处理',delegated?'子代理':rows.length?'工具 · 前五项':'主代理执行','汇合','交付'];
+ [189,dispatch,(left+right)/2,merge,1476].forEach((x,i)=>center(pad(i+1)+'   '+stages[i],x,139,15,muted,220));
+ const offset=(i,n,dy)=>(i-(n-1)/2)*dy;
+ const rowY=i=>cy+offset(i,rows.length,122);
+ const port=(i,n)=>cy+offset(i,n,Math.min(22,70/Math.max(1,n-1)));
+ questions.forEach((q,i)=>{
+  const y=cy+offset(i,questions.length,106),v=port(i,questions.length);
+  path('M340 '+y+' H360 C383 '+y+' 375 '+v+' 407 '+v,blue);arrow(359,y,blue);
+  box(margin,y-45,302,90,13,'#11243b','#426993');
+  icon('ask',60,y-23,17,blue);
+  write(qp(q,i)+(q.attachments?' · '+q.attachments+' 个附件':''),78,y-23,14,blue,153);
+  write(clock(q.at),324,y-23,14,muted,83,'right');
+  write(textOnly(q.text)||'仅附件',54,y+3,16,white,270,'left',false,2);
+ });
+ if(!questions.length)center('未记录提问正文',189,cy,17,muted,290);
+ // Reserve a straight section per label before bending toward either hub.
+ function branch(i,outgoing,edge,index,n){
+  const color=agentColor(i),delta=offset(index,n,1),y=rowY(i)+delta*30;
+  const v=port(i+delta*.32,rows.length);
+  const cmd=outgoing?'M517 '+v+' C550 '+v+' 545 '+y+' 568 '+y+' H'+left:
+   'M'+right+' '+y+' H1104 C1129 '+y+' 1129 '+v+' 1159 '+v;
+  path(cmd,color,edge?.kind==='msg');arrow(outgoing?left-2:1104,y,color);
+  if(!edge)return;
+  const x=outgoing?622:1048;
+  box(x-44,y-12,88,24,12,'#102237',color+'8c');
+  center((edge.kind==='result'?'交付':kind[edge.kind])+' '+edge.count,x,y,14,color,78);
+ }
+ for(const lane of lanes.values())lane.edges.forEach((e,j)=>branch(lane.index,lane.outgoing,e,j,lane.edges.length));
+ rows.forEach((item,i)=>{
+  const color=agentColor(i),y=rowY(i),info=delegated?stats.agents[i+1]:null;
+  if(!delegated){
+   branch(i,true,null,0,1);
+   if(item.indices.some(j=>['done','failed','stopped'].includes(d.events[j].status)))branch(i,false,null,0,1);
+  }
+  box(left,y-47,right-left,94,16,'#13253b',color+'a0');
+  box(left+1,y-30,3,60,1.5,color);
+  box(left+16,y-22,44,44,12,color+'22');
+  if(delegated)center(pad(i+1),left+38,y,18,color,40,true);
+  else icon('tools',left+38,y,22,color);
+  const start=left+75,room=right-start-12;
+  write(item.name,start,y-23,18,white,room,'left',true);
+  write(delegated?item.note||item.alias||label[phase(item)]:item.count+' 次调用',start,y+1,15,color,room);
+  write(delegated?sum(info.tools,t=>t.count)+' 次工具   ·   '+info.results.length+' 份答复':item.failed+' 次失败',
+        start,y+25,14,muted,room);
+ });
+ if(!rows.length){
+  if(answer){path('M517 '+cy+' H1159',mint);arrow(1159,cy,mint)}
+  box(left,cy-26,right-left,52,14,'#11243b','#366271');
+  center('本轮由主代理直接处理',(left+right)/2,cy,17,white,280);
+ }
+ function hub(x,c,glyph,caption){
+  box(x-60,cy-60,120,120,60,'#0c2233',c+'75');
+  box(x-48,cy-48,96,96,48,c+'1d',c);
+  icon(glyph,x,cy,42,c);
+  center('主代理',x,cy+87,20,white,156,true);
+  center(caption,x,cy+115,16,c,168);
+ }
+ hub(dispatch,mint,'root',delegated?'分派与协调':'执行任务');
+ hub(merge,green,'collect',delegated?'汇合 · '+replies+' 份成果':'整理答复');
+ if(answer){path('M1274 '+cy+' H1350',green);arrow(1348,cy,green)}
+ box(1350,cy-119,252,238,17,'#10313b','#378474');
+ icon('end',1381,cy-87,23,green);
+ write(answer?'最终答复':status==='live'?'等待答复':'未见答复',1403,cy-87,19,green,180,'left',true);
+ write(answer?textOnly(answer.text):status==='live'?'主代理仍在工作。':'本轮未记录最终答复。',1369,cy-50,16,white,214,'left',false,6);
+ write(answer?clock(answer.at):label[status],1369,cy+91,14,green,214);
+ if(peers.length){
+  let y=top+chartH+22;
+  divider(y);icon('flow',50,y+31,22,mint);
+  write('子代理通信',74,y+31,18,white,132,'left',true);
+  write(peers.length+' 组   ·   '+sum(peers,p=>sum(p.edges,e=>e.count))+' 条',197,y+31,15,muted,410);
+  const w=Math.min(620,(width-2*margin-14*(columns-1))/columns);
+  y+=60;
+  for(const group of groups){
+   const h=group.height;
+   group.items.forEach(({a,b,edges},j)=>{
+    const x=width/2+offset(j,group.items.length,w+14),v=y+h/2;
+    box(x-w/2,y,w,h,14,'#102237','#28415c');
+    [a,b].forEach((id,k)=>{
+     const u=x+(k?1:-1)*(w/4+42),c=agentColor(id);
+     center(pad(id+1),u,v-13,14,c,110,true);
+     center(agents[id].name,u,v+13,15,c,w/2-104,true);
+    });
+    edges.forEach((e,k)=>{
+     const c=agentColor(e.reverse?b:a),at=v+offset(k,edges.length,28),dir=e.reverse?-1:1;
+     path('M'+(x-82)+' '+at+' h38 M'+(x+44)+' '+at+' h38',c);
+     arrow(x+82*dir,at,c,dir);center(kind[e.kind]+' '+e.count,x,at,14,c,82,true);
+    });
+   });
+   y+=h+12;
+  }
+ }
+ divider(footer);
+ write('主代理的分派与汇合属于同一线程。虚线表示联络，箭头指向接收方。',margin,footer+31,14,muted,1050);
+ write('本轮快照   /   提问与答复仅显示摘要',width-margin,footer+31,14,muted,453,'right');
+ try{
+  return await new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(new Error('PNG 编码失败。')),'image/png'));
+ }finally{canvas.width=canvas.height=0}
+}
+// The live desk, event player and review all use one selected turn.
+let view='flow', feed='key', frozen=null, cursor=0, player=null, speed=2, chart='count';
+let reference=null, comparison='', compareMessage='', pending=0, showRows=12;
+const views={flow:'提问流转',work:'工作现场',replay:'工作回看',review:'优化复盘',logs:'明细记录'};
+const ico=(name)=>{
+ if(name==='flow')return graphIcon('flow');
+ const paths={
+  work:'M2 12h4l3-8 5 16 3-8h5',
+  replay:'M4 4v6h6 M4 10a9 9 0 1 1 2 8 M11 8v8l6-4z',
+  review:'M4 20V4 M4 20h16 M8 15v-4 M13 15V6 M18 15V9',
+  logs:'M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1',
+  save:'M12 3v12 M7 10l5 5 5-5 M4 16v5h16v-5'
+ };
+ return '<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.85"><path d="'+paths[name]+'"/></svg>';
+};
+function resetDesk(){
+ clearRoute();
+ stopPlay();frozen=null;reference=null;comparison='';pending++;compareMessage='';feed='key';showRows=12;chart='count';
+ document.querySelector('#evidence')?.close();
+}
+const textOnly=t=>(t||'').replace(/!\[([^\]]*)\]\([^)]*\)/g,'$1').replace(/\[([^\]]+)\]\([^)]*\)/g,'$1').replace(/^\s*\|[|:\s-]+\|\s*$/gm,'').replace(/\s*\|\s*/g,' · ').replace(/[*#\x60]+/g,'').replace(/\s+/g,' ').trim();
+const eventName=(e,d)=>{
+ const by=id=>d.agents.find(x=>x.id===id)?.name||'其他代理';
+ if(e.kind==='tool')return e.text+' · '+label[e.status];
+ if(e.kind==='msg')return '发给 '+by(e.dst)+' 的联络';
+ if(e.kind==='task')return '分派给 '+by(e.dst)+(e.text?' · '+e.text:'');
+ return e.kind==='progress'?'进度更新':'提交答复';
+};
+// The navigation sits outside the live content region. Store only IDs and
+// offsets in this tab, never the question text. Only arrow clicks animate.
+const railMemory=new Map();
+function locateTurn(rail,left,ensure){
+ const active=rail.querySelector('.turnStop.here');
+ if(!active)return;
+ const x=active.offsetLeft,w=active.offsetWidth,v=rail.clientWidth;
+ if(left==null)left=x-(v-w)/2;
+ else if(ensure){
+  if(x+w<=left||x>=left+v)left=x-(v-w)/2;
+  else left=Math.max(x+w-v,Math.min(left,x));
+ }
+ rail.scrollTo({left:Math.max(0,left),behavior:'instant'});
+}
+function renderTurnNav(d){
+ const nav=$('#turnNav'),rail=nav.querySelector('.turnRail'),prev=rail.dataset.sid;
+ if(prev){
+  const old=railMemory.get(prev);
+  if(old)old.left=rail.scrollLeft;
+ }
+ if(!d){
+  nav.hidden=true;rail.dataset.sid='';refreshBlock(rail,'');return;
+ }
+ nav.hidden=false;
+ const {sid,tid}=d.run,saved=railMemory.get(sid),series=snap.runs.filter(r=>r.sid===sid).reverse();
+ const tabs=Object.entries(views).map(([k,name])=>'<button '+attr('view',k)+' class="'+(view===k?'on':'')+'" aria-pressed="'+(view===k)+'">'+ico(k)+name+'</button>').join('');
+ const tabsNode=nav.querySelector('.mapViews');
+ if(tabsNode._html!==tabs){
+  refreshBlock(tabsNode,tabs);
+  const active=tabsNode.querySelector('.on');
+  if(active&&tabsNode.scrollWidth>tabsNode.clientWidth)tabsNode.scrollLeft=active.offsetLeft-(tabsNode.clientWidth-active.offsetWidth)/2;
+ }
+ const html=series.map((r,i)=>'<button class="turnStop '+(r.tid===tid?'here':'')+'" '+attr('pick',r.tid)+' aria-current="'+(r.tid===tid?'step':'false')+'" title="'+esc(r.preview||r.title)+'"><span class="stationNo">'+pad(i+1)+'</span><span><small>'+stamp(r.start)+(r.nq>1?' · '+(r.nq-1)+' 条追问':'')+'</small><b>'+esc(r.preview||r.title)+'</b></span></button>').join('');
+ if(rail._html===html&&prev===sid)return;
+ const changing=prev!==sid||saved?.tid!==tid;
+ const first=saved?.first;
+ refreshBlock(rail,html);
+ rail.dataset.sid=sid;
+ let left=saved?.left;
+ if(saved&&first!==series[0]?.tid){
+  const at=series.findIndex(r=>r.tid===saved.tid);
+  const pitch=rail.children[1]?.offsetLeft-rail.children[0]?.offsetLeft;
+  if(at>=0&&pitch>0)left+=(at-saved.index)*pitch;
+  else left=null;
+ }
+ locateTurn(rail,left,changing);
+ railMemory.set(sid,{tid,first:series[0]?.tid,index:series.findIndex(r=>r.tid===tid),latest:series.at(-1)?.tid,left:rail.scrollLeft});
+}
+window.addEventListener('resize',()=>{
+ if(!$('#turnNav').hidden){const rail=$('.turnRail');locateTurn(rail,rail.scrollLeft,true)}
+});
+function turnHeading(d){
+ const r=d.run,runNumber=(railMemory.get(r.sid)?.index??0)+1,sub=d.agents.length-1;
+ const question=r.preview||d.questions?.[0]?.text||r.title;
+ const status=phase(d.agents[0]),pinned=pins.includes(r.sid);
+ const zoom=view==='flow'?'<button data-action="zoomOut" aria-label="缩小" title="缩小">−</button><button data-action="zoomNormal" title="重置比例">'+Math.round(graphState.zoom*100)+'%</button><button data-action="zoomIn" aria-label="放大" title="放大">＋</button><button data-action="fullMap" title="全屏查看" aria-label="全屏查看">'+graphIcon('zoom')+'</button>':'';
+ return '<div class="chartHeader"><div class="mapName"><span class="mapIndex">'+pad(runNumber)+'</span><div><span class="mapMeta">'+esc(r.project)+'　/　'+(d.questions?.length||0)+' 条提问　·　'+sub+' 个子代理　·　'+d.events.filter(e=>e.kind==='tool').length+' 次工具</span><h2 title="'+esc(r.labelled?r.title:question)+'">'+(r.labelled?esc(r.title):routeText(question,32))+'</h2></div><span class="mapStatus '+status+'">'+(view==='replay'?'回看中':label[status])+'</span></div>'+
+  '<div class="atlasButtons">'+zoom+'<button class="pinTurn" '+attr('pin',r.sid)+' aria-pressed="'+pinned+'">'+(pinned?'✓ 已固定':'＋ 固定')+'</button><button class="saveFlow" data-action="flowFiles" aria-haspopup="dialog">'+ico('save')+'导出本轮</button></div></div>';
+}
+function detail(d){
+ if(!d.agents[0])return '<div class="empty">等待会话索引同步</div>';
+ if(view==='flow')return flowScreen(d);
+ if(view==='replay'&&frozen?.run.tid!==d.run.tid)freezeTurn();
+ const nav='<div class="mapShell deskTitle">'+turnHeading(view==='replay'?frozen:d)+'</div>';
+ if(view==='replay')return nav+playback();
+ if(view==='review')return nav+review(d);
+ if(view==='logs')return nav+lanes(d)+activity(d);
+ const current=d.agents.filter(a=>phase(a)==='live').length;
+ const errors=d.events.filter(e=>e.kind==='tool'&&e.status==='failed').length;
+ return nav+'<div class="pulse"><div><b>'+current+'</b> / '+d.agents.length+' 个代理运行中</div><div><b>'+d.events.filter(e=>e.kind==='result').length+'</b> 份答复</div><div class="'+(errors?'bad':'')+'"><b>'+errors+'</b> 次工具失败</div><button data-action="usageOpen">本轮 '+compact(total(d))+(d.partial?'*':'')+' · 累计 '+compact(d.cumulative)+' tokens ↗</button><span class="pulseQ">'+quota()+'</span></div>'+scene(d,snap.now);
+}
+function scene(d,now,replay=false){
+ const people=d.agents;
+ const agentName=id=>people.find(a=>a.id===id)?.name||'其他代理';
+ const rows=people.map((a,i)=>{
+   const own=d.events.filter(e=>e.src===a.id), last=own.at(-1), sp=a.spans.at(-1);
+   const output=own.filter(e=>e.kind==='progress'||e.kind==='result').at(-1);
+   const tools=own.filter(e=>e.kind==='tool'),failed=tools.filter(e=>e.status==='failed').length;
+   const end=sp.end||(sp.state==='live'?now:sp.last);
+   const active=sum(a.spans,x=>Math.max(0,(x.end||Math.min(end,now))-x.start));
+   const text=output&&output.at>=sp.start?textOnly(output.text):a.note||'尚未发布文字进度';
+   const action=(!last||last.at<sp.start)?'已接到任务，等待新活动':eventName(last,d);
+   const counts=tools.length+' 次工具'+(failed?' · <b class="bad">'+failed+' 次失败</b>':'')+' · '+own.filter(e=>e.kind==='result').length+' 份答复';
+   return '<button class="worker '+(selected===a.id?'chosen':'')+'" style="'+tone(i)+'" '+attr('worker',a.id)+'><div class="split">'+who(a,i)+pill(sp.state)+'</div><div class="what"><b>'+esc(action)+'</b><span>'+duration(active)+'</span></div><div class="excerpt">'+esc(text)+'</div><div class="wfoot"><span>'+counts+'</span><time>'+clock(Math.min(sp.last,now))+'</time></div></button>';
+ }).join('');
+ const selectedName=selected?agentName(selected):'全部代理';
+ let pairs=d.events.map((e,i)=>({e,i})).filter(({e})=>!selected||e.src===selected||e.dst===selected);
+ const nFailed=pairs.filter(({e})=>e.kind==='tool'&&e.status==='failed').length;
+ const nResult=pairs.filter(({e})=>e.kind==='result').length;
+ const chooser=Object.entries({key:'关键动态',result:'答复 '+nResult,fail:'失败 '+nFailed,msg:'联络',tools:'工具'}).map(([k,v])=>'<button '+attr('feed',k)+' class="'+(k===feed?'on':'')+'">'+v+'</button>').join('');
+ // A successful tool burst must not push the last handoff or outcome out of sight.
+ if(feed==='key'){
+   const recent=new Map();
+   for(const {e,i} of pairs)if(e.kind==='tool')recent.set(e.src,i);
+   pairs=pairs.filter(({e,i})=>e.kind!=='tool'||e.status==='failed'||e.status==='live'||recent.get(e.src)===i);
+ }else if(feed==='tools')pairs=pairs.filter(({e})=>e.kind==='tool');
+ // Keep individual failures and handoffs, grouping only adjacent same-tool calls.
+ const groups=[];
+ for(const pair of pairs){
+   const e=pair.e,last=groups.at(-1);
+   if(feed==='result'&&e.kind!=='result'||feed==='fail'&&!(e.kind==='tool'&&e.status==='failed')||feed==='msg'&&!(e.kind==='task'||e.kind==='msg'||e.kind==='result'&&e.dst))continue;
+   if(feed==='tools'&&e.kind==='tool'&&e.status==='done'&&last&&last.e.src===e.src&&last.e.kind==='tool'&&last.e.text===e.text&&last.e.status==='done'&&e.at-last.e.at<90000){
+    last.n++;last.e=e;last.i=pair.i;continue;
+   }
+   groups.push({...pair,n:1});
+ }
+ const stream=groups.reverse().slice(0,showRows).map(({e,i,n})=>{
+  const color=people.findIndex(a=>a.id===e.src),bad=e.status==='failed';
+  const extra=e.kind==='progress'||e.kind==='result'?textOnly(e.text):e.kind==='msg'?'仅方向和时间可见':e.kind==='tool'&&e.end?'耗时 '+duration(e.end-e.at):'';
+  const title=e.kind==='msg'?agentName(e.src)+' → '+agentName(e.dst):e.kind==='task'?'分派给 '+agentName(e.dst):agentName(e.src);
+  const desc=e.kind==='tool'?e.text+(n>1?' × '+n:'')+(bad?' · 失败':''):e.kind==='task'?e.text||'分派任务':kind[e.kind];
+  return '<button class="milestone '+(bad?'fault':'')+'" style="'+tone(Math.max(0,color))+'" '+attr('event',i)+'><div class="split"><strong class="truncate">'+esc(title)+'</strong><time>'+clock(e.at)+'</time></div><div class="keyline">'+esc(desc)+(e.kind==='tool'&&extra?' <small>'+esc(n>1?'末次'+extra:extra)+'</small>':'')+'</div>'+(extra&&e.kind!=='tool'?'<div class="excerpt">'+esc(extra)+'</div>':'')+'</button>';
+ }).join('');
+ return '<div class="studio"><section class="panel team"><div class="split cap"><h2>'+(replay?'当时的分工':'谁在做什么')+'</h2><button class="link" data-action="worker">'+(selected?'清除筛选':'全部 '+people.length+' 人')+'</button></div><div class="cards">'+rows+'</div></section><section class="panel stream"><div class="split cap"><h2 class="truncate">'+esc(selectedName)+'</h2><span class="muted">'+(replay?'回看至 '+clock(now):'最新在前')+'</span></div><div class="channels">'+chooser+'</div><div class="moments">'+(stream||'<div class="empty">当前范围内暂无这类记录</div>')+(groups.length>showRows?'<button class="more pad" data-action="earlier">显示更早的记录</button>':'')+'</div></section></div>';
+}
+function freezeTurn(){
+ frozen=structuredClone(snap.detail);frozen.capturedAt=snap.now;
+ const times=frozen.events.flatMap(e=>e.end?[e.at,e.end]:[e.at]);
+ frozen.moments=[...new Set([frozen.run.start,...times,...frozen.agents.flatMap(a=>a.spans.flatMap(s=>[s.start,s.end||s.last]))].filter(Boolean))].sort((a,b)=>a-b);
+ cursor=0;selected='';feed='key';showRows=12;
+}
+function pastData(){
+ const t=frozen.moments[cursor];
+ const events=frozen.events.filter(e=>e.at<=t).map(e=>e.kind==='tool'&&e.end>t?{...e,end:0,status:'live'}:e);
+ const agents=frozen.agents.map(a=>{
+  const spans=a.spans.filter(s=>s.start<=t).map(s=>{
+   if(s.end&&s.end<=t)return {...s,usage:null};
+   const last=events.filter(e=>(e.src===a.id||e.dst===a.id)&&e.at>=s.start).at(-1)?.at||s.start;
+   return {...s,last,end:0,state:s.state==='unknown'&&t>=s.last?'unknown':'live',usage:null};
+  });
+  return {...a,spans,usage:null};
+ }).filter(a=>a.spans.length);
+ return {agents,events};
+}
+function playback(){
+ const n=frozen.moments.length-1;
+ return '<section class="panel playback"><div class="split"><b>按事件回看</b><div class="line"><span class="muted">本轮快照 · 跳过空档</span><button class="link" data-action="view" data-id="work">返回现场 →</button></div></div>'+
+ '<div class="controls"><button data-action="previous" aria-label="上一步">‹</button><button class="play" data-action="play">播放</button><button data-action="next" aria-label="下一步">›</button><input type="range" min="0" max="'+n+'" value="'+cursor+'" id="seek" aria-label="选择发生时间"><time id="when"></time><select id="speed" aria-label="回看速度">'+[1,2,5,10].map(x=>'<option '+(x===speed?'selected':'')+' value="'+x+'">'+x+' 步/秒</option>').join('')+'</select></div><div class="split"><span class="muted" id="playStatus"></span><div class="line"><button class="link" data-action="jump" data-id="failed">下次失败</button><button class="link" data-action="jump" data-id="result">下份答复</button></div></div></section><div id="past"></div>';
+}
+function seek(){
+ if(!frozen||!$('#past'))return;
+ const t=frozen.moments[cursor],d=pastData();
+ if(selected&&!d.agents.some(a=>a.id===selected))selected='';
+ $('#when').textContent=clock(t);$('#seek').value=cursor;
+ $('#playStatus').textContent=(cursor+1)+' / '+frozen.moments.length+' 步 · 已发生 '+d.events.length+' 个事件';
+ $('#past').innerHTML=scene(d,t,true);
+ $('.play').textContent=player?'暂停':cursor===frozen.moments.length-1?'重播':'播放';
+}
+function stopPlay(){
+ clearInterval(player);player=null;
+ if($('.play'))$('.play').textContent='播放';
+}
+function startPlay(){
+ if(cursor>=frozen.moments.length-1)cursor=0;
+ player=setInterval(()=>{cursor=Math.min(cursor+1,frozen.moments.length-1);if(cursor>=frozen.moments.length-1)stopPlay();seek()},1000/speed);
+ seek();
+}
+function review(d){
+ const m=Metrics.compute(d,snap.now), other=snap.runs.filter(r=>r.sid===d.run.sid&&r.tid!==d.run.tid&&r.status==='done');
+ const cards=m.findings.map((f,i)=>'<article class="finding '+f.severity+'"><div class="split"><h3>'+esc(f.title)+'</h3>'+(f.event?'<button class="link" '+attr('evidence',d.events.indexOf(f.event))+'>查看现场 →</button>':'')+'</div><p>'+esc(f.detail)+'</p><div class="proposal">'+esc(f.advice)+'</div></article>').join('');
+ const tools=m.tools.slice().sort((a,b)=>b[chart]-a[chart]).filter(t=>chart!=='ms'||t.timed).slice(0,7);
+ const bars=tools.map(t=>'<button class="barRow" '+attr('byTool',t.name)+'><span class="truncate" title="'+esc(t.name)+'">'+esc(t.name)+'</span><b>'+(chart==='ms'?duration(t.ms):t.count+' 次')+'</b><i><em style="width:'+(100*t[chart]/Math.max(1,tools[0][chart]))+'%"></em></i></button>').join('');
+ const baseline=reference?reference.m:null;
+ function score(name,num,formatter,ref){
+  const diff=ref!=null&&num!=null?num-ref:null;
+  return '<div class="score"><span>'+name+'</span><strong>'+(num!=null?formatter(num):'—')+'</strong>'+(baseline?'<div class="muted">'+(diff===null?'暂无可比值':diff===0?'与对照相同':'对照 '+formatter(ref)+' · '+(diff>0?'+':'−')+formatter(Math.abs(diff)))+'</div>':'')+'</div>';
+ }
+ const fmt=x=>int(x)+' 次';
+ const stats=score('本轮经过时间',m.wall,duration,baseline?.wall)+score('子代理并发峰值',m.peak,x=>x+' 个',baseline?.peak)+score('工具失败次数',m.failed,fmt,baseline?.failed)+score('本轮 Tokens'+(d.partial?' *':''),total(d),compact,reference?.partial||d.partial?null:reference?.tokens);
+ const compare=other.length?'<select id="comparison" aria-label="选择对照轮次"><option value="">选择已完成轮次作对照</option>'+other.map(r=>'<option value="'+esc(r.tid)+'" '+(comparison===r.tid?'selected':'')+'>'+stamp(r.start)+' · '+esc(r.title.slice(0,22))+'</option>').join('')+'</select>':'<span class="muted">本对话暂无其他已完成轮次</span>';
+ const ranking=m.agents.map((a,i)=>'<button class="contrib" '+attr('byAgent',a.id)+'>'+who(d.agents[i],i,true)+'<span>'+a.results+' 份答复 · '+a.toolCount+' 次工具</span></button>').join('');
+ return '<div class="split reviewbar"><h2>'+(d.run.end?'本轮复盘':'阶段复盘 · 任务未结束')+'</h2><div class="line">'+compare+'<button class="small" data-action="export">'+ico('save')+'导出复盘</button></div></div><div class="panel scores">'+stats+'</div>'+
+ (comparison||compareMessage?'<p class="muted compareNote">'+esc(compareMessage||'差值为本轮减对照轮。请选工作量接近的轮次，任务未结束时差值会变化。')+'</p>':'')+
+ '<div class="studio review"><section class="panel"><div class="split cap"><h2>可以优化什么</h2><span class="muted">按可见记录分析</span></div>'+cards+'</section><div><section class="panel"><div class="split cap"><h2>工具分布</h2><div class="channels">'+['count','ms'].map(k=>'<button class="'+(k===chart?'on':'')+'" '+attr('chart',k)+'>'+(k==='ms'?'累计耗时':'次数')+'</button>').join('')+'</div></div><div class="bars">'+(bars||'<p class="empty">暂无可统计记录</p>')+'</div><p class="hint">'+(chart==='ms'?'各工具时长可重叠，只统计具备起止时间的调用。':'已知成功 '+m.success+' 次，失败 '+m.failed+' 次，其他 '+(m.toolCount-m.known)+' 次。')+'</p></section><section class="panel"><div class="cap split"><h2>交付核对</h2><button class="link" data-action="usageOpen">看 Token 明细 →</button></div>'+ranking+'<p class="hint">点代理查看答复。工具成败和调用频次不能直接衡量交付质量。</p></section></div></div>';
+}
+async function compareTo(tid){
+ const mark=++pending;
+ reference=null; comparison=tid;compareMessage=tid?'正在读取对照轮次…':'';render();
+ if(!tid)return;
+ try{
+  const res=await fetch('/api/live?auto=0&turn='+encodeURIComponent(tid),{headers:{'X-Board-Key':key},cache:'no-store'});
+  const data=await res.json();if(mark!==pending)return;
+  if(!res.ok||data.detail.run.sid!==snap.detail.run.sid)throw Error();
+  reference={m:Metrics.compute(data.detail,data.now),tokens:total(data.detail),partial:data.detail.partial};
+  compareMessage='';
+ }catch{if(mark===pending)compareMessage='无法载入该轮的记录，请重新选择。'}
+ render();
+}
+function exportReview(){
+ const d=snap.detail,m=Metrics.compute(d,snap.now);
+ const txt=['# '+d.run.title+' · '+(d.run.end?'工作复盘':'阶段复盘'),'',
+ '生成于 '+new Date(snap.now).toLocaleString('zh-CN')+'，按本地可见事件统计。','',
+ '本轮时长 '+duration(m.wall)+'，子代理并发峰值 '+m.peak+' 个。至少两名子代理同时运行 '+duration(m.parallelMs)+'。',
+ '共 '+m.toolCount+' 次工具调用，其中 '+m.success+' 次成功、'+m.failed+' 次失败、'+(m.toolCount-m.known)+' 次未判定。',
+ '本轮 '+int(total(d))+' tokens'+(d.partial?'（仅已上报部分）':'')+'。缓存输入已计入输入。','','## 交付记录','',
+ ...m.agents.map((a,i)=>'- '+d.agents[i].name+'，提交 '+a.results+' 份答复，调用工具 '+a.toolCount+' 次，联络 '+a.msgs+' 次。'),
+ '','## 观察与改进','',...m.findings.map(f=>'### '+f.title+'\n\n'+f.detail+'\n\n'+f.advice+(f.event?'\n\n对应事件发生于 '+clock(f.event.at)+'。':'')+'\n'),
+ '## 工具分布','',...m.tools.map(t=>'- '+t.name+' · '+t.count+' 次，失败 '+t.failed+' 次，可统计累计耗时 '+(t.timed?duration(t.ms):'未知')+'。'),
+ '','工具耗时可能有重叠。工具成败不等同于内容正确性。'];
+ if(reference)txt.push('','## 对照轮次','',stamp(reference.m.start)+'，耗时 '+duration(reference.m.wall)+'，失败 '+reference.m.failed+' 次，子代理并发峰值 '+reference.m.peak+'，'+int(reference.tokens)+' tokens'+(reference.partial?'（部分）':'')+'。');
+ downloadBoardFile(new Blob(['\ufeff',txt.join('\n')],{type:'text/markdown;charset=utf-8'}),'协作复盘-'+d.run.start+'.md');
+}
+function eventPanel(i){
+ stopPlay();
+ const d=view==='replay'?pastData():snap.detail,e=d.events[i];if(!e)return;
+ const dlg=$('#evidence'), a=d.agents.find(a=>a.id===e.src),b=d.agents.find(a=>a.id===e.dst);
+ const at=e.end||e.at;
+ const context=d.events.map((x,j)=>({x,j})).filter(({x})=>x.src===e.src||x.dst===e.src);
+ const pos=context.findIndex(v=>v.j===i);
+ dlg.innerHTML='<button class="small close" data-action="dismiss">关闭</button><div class="muted">'+clock(e.at)+' · '+kind[e.kind]+'</div><h2>'+esc(a?.name)+(b?' → '+esc(b.name):'')+'</h2><div class="proof"><b>'+esc(eventName(e,d))+'</b><div class="bodytext">'+(e.kind==='tool'?(e.end?'开始于 '+clock(e.at)+'，结束于 '+clock(e.end)+'，耗时 '+duration(e.end-e.at)+'。':'没有可用的结束时间。'):esc(e.text||'本地记录没有可用的消息正文。'))+'</div></div><h3>该代理前后的活动</h3>'+
+ context.slice(Math.max(0,pos-2),pos+3).map(({x,j})=>'<button class="contextLine '+(j===i?'on':'')+'" '+attr('event',j)+'><time>'+clock(x.at)+'</time><span>'+esc(eventName(x,d))+'</span></button>').join('')+
+ '<button class="jumpBtn" '+attr('locate',at)+'>定位到工作回看 →</button>';
+ if(!dlg.open)dlg.showModal();
+ dlg.scrollTop=0;
+}
+function redraw(){if(view==='replay'&&$('#past'))seek();else render()}
+function changeView(next){
+ if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
+ if(view==='flow')clearRoute();
+ stopPlay();view=next;selected='';filter='all';scope='';feed='key';limit=65;showRows=12;
+ if(next==='replay')freezeTurn();else frozen=null;
+ render();if(next==='replay')seek();
+}
+function showLogs(tab,person='',tool=''){
+ changeView('logs');filter=tab;selected=person;scope=tool;render();
+ $('.tabs')?.scrollIntoView({block:'start'});
+}
+function deskAction(action,id,button){
+ switch(action){
+  case 'view':if(id!==view)changeView(id);return;
+  case 'flowFiles':return openFlowFiles();
+  case 'railNext':case 'railPrev':
+   $('.turnRail').scrollBy({left:action==='railNext'?320:-320,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});return;
+  case 'worker':selected=selected===id?'':id;showRows=12;redraw();if(innerWidth<920&&selected) $('.stream')?.scrollIntoView({block:'start'});return;
+  case 'feed':feed=id;showRows=12;return redraw();
+  case 'earlier':showRows+=15;return redraw();
+  case 'event':case 'evidence':return eventPanel(+id);
+  case 'dismiss':return $('#evidence').close();
+  case 'locate':
+   $('#evidence').close();if(view!=='replay')changeView('replay');
+   cursor=frozen.moments.indexOf(+id);if(cursor<0)cursor=0;
+   selected='';feed='key';seek();window.scrollTo(0,0);return;
+  case 'previous':case 'next':stopPlay();cursor=Math.max(0,Math.min(frozen.moments.length-1,cursor+(action==='next'?1:-1)));return seek();
+  case 'play':if(player){stopPlay();return seek()}return startPlay();
+  case 'jump':{
+   stopPlay();const t=frozen.moments[cursor];
+   const dates=frozen.events.filter(e=>id==='result'?e.kind==='result':e.status==='failed').map(e=>id==='failed'?(e.end||e.at):e.at);
+   const time=Math.min(...dates.filter(x=>x>t));
+   if(!isFinite(time)){notify('后面没有此类记录');return}
+   cursor=frozen.moments.indexOf(time);selected='';feed=id==='failed'?'fail':'result';return seek();
+  }
+  case 'byTool':return showLogs('tool','',id);
+  case 'usageOpen':return showLogs('usage');
+  case 'byAgent':return showLogs('result',id);
+  case 'chart':chart=id;return render();
+  case 'export':return exportReview();
+  default:return graphAction(action,id,button);
+ }
+}
+document.addEventListener('input',e=>{if(e.target.id==='seek'){stopPlay();cursor=+e.target.value;seek()}});
+document.addEventListener('change',e=>{
+ if(e.target.id==='speed'){speed=+e.target.value;if(player){stopPlay();startPlay()}}
+ if(e.target.id==='comparison'){e.target.blur();compareTo(e.target.value)}
+});
+const evidence=document.createElement('dialog');evidence.id='evidence';document.body.appendChild(evidence);
+if(ids(params.get('turn')||'').length===1){page=params.get('turn');if(['work','review','logs'].includes(params.get('view')))view=params.get('view')}
+sync();
+// Local downloads only. Capture the selected turn when the dialog opens so
+// a live poll or a new round cannot silently change the document being saved.
+const flowFiles=$('#flowFiles');
+let fileSnapshot=null;
+function exportTime(ms, precise=false){
+ if(!Number.isFinite(ms)||!ms)return '';
+ const d=new Date(ms);
+ return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+' '+clock(ms)+(precise?'.'+String(d.getMilliseconds()).padStart(3,'0'):'');
+}
+function fileText(value){
+ let t=String(value??'').replace(/\u0000/g,'');
+ if(key&&key.length>=8)t=t.replaceAll(key,'[已隐藏]');
+ return t.replace(/https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/?#(?:key|turn|pins)=[^\s)\]，。]*/gi,'[本机链接已隐藏]')
+         .replace(/([#?&]key=)[\w-]{8,}/gi,'$1[已隐藏]');
+}
+function fileModel(snapshot,hide){
+ const {detail:d,round,now}=snapshot, r=d.run;
+ const redact=t=>hide&&t?'正文已隐藏':fileText(t);
+ // Allowlist the current turn's fields. Do not serialize snapshots, session
+ // lists, account quota, raw object identifiers, or cumulative usage.
+ const title=hide?'提问流转':fileText((r.labelled?r.title:r.preview)||d.questions?.[0]?.text||r.title);
+ const run={sid:r.sid,start:r.start,end:r.end,status:r.status,title,preview:title,project:hide?'':fileText(r.project)};
+ const questions=(d.questions||[]).map(q=>({at:q.at,attachments:q.attachments||0,text:redact(q.text)}));
+ const agents=d.agents.map(a=>({id:a.id,name:fileText(a.name),note:hide?'':fileText(a.note),alias:hide?'':fileText(a.alias),
+  spans:[{state:phase(a)}],usage:a.usage}));
+ const events=d.events.map(e=>({at:e.at,end:e.end,status:e.status,src:e.src,dst:e.dst,kind:e.kind,
+  text:e.kind==='tool'?fileText(hide?e.text.split(' · ')[0]:e.text):redact(e.text)}));
+ const model=routeModel({run,agents,events,questions,usage:d.usage,partial:d.partial});
+ return {...model,round,now,hide};
+}
+function fileRows(m){
+ const rows=m.questions.map((q,i)=>({at:q.at,title:qp(q,i),from:'你',to:'主代理',text:q.text||'仅附件',attachments:q.attachments}));
+ for(const e of m.d.events){
+  const final=e.src===m.root&&e.kind==='result',tool=e.kind==='tool';
+  rows.push({at:e.at,title:final?'最终答复':kind[e.kind],from:m.name(e.src),
+   to:final?'你':e.dst?m.name(e.dst):'',text:e.text||(['msg','task'].includes(e.kind)?'未记录正文':''),
+   tool,status:tool?label[e.status]||'待确认':'',end:e.end,ms:tool&&e.end&&e.end>=e.at?e.end-e.at:''});
+ }
+ return rows.sort((a,b)=>a.at-b.at);
+}
+function flowCSV(m){
+ // Quoting alone doesn't stop spreadsheet programs from parsing formulas.
+ const cell=value=>{
+  let t=String(value??'');
+  if(/^[\t\r\n]|^[\s\u200b-\u200f]*[=+\-@＝＋－＠]/u.test(t))t="'"+t;
+  return '"'+t.replace(/"/g,'""')+'"';
+ };
+ const rows=[['序号','发生时间（本机）','类型','发送方','接收方','内容或工具','附件数','状态','结束时间（本机）','耗时（毫秒）']];
+ for(const [i,e] of fileRows(m).entries())rows.push([i+1,exportTime(e.at,true),e.title,e.from,e.to,e.text,e.attachments,e.status,exportTime(e.end,true),e.ms]);
+ return rows.map(row=>row.map(cell).join(',')).join('\r\n')+'\r\n';
+}
+function flowMarkdown(m){
+ const d=m.d,run=d.run;
+ const safe=v=>esc(String(v??'').replace(/\s+/g,' ')).replace(/([\\|\x60*[\]~])/g,'\\$1');
+ const out=['# 提问流转 · 第 '+pad(m.round)+' 轮','',safe(run.title),'',
+  '开始于 '+exportTime(run.start)+'，数据截至 '+exportTime(m.now)+'（本机时间）。',
+  '','本轮有 '+m.questions.length+' 条提问、'+(m.people.length-1)+' 个子代理、'+d.events.filter(e=>e.kind==='tool').length+' 次工具调用。',
+  '本轮 Token 合计 '+int(total(d))+(d.partial?'（仅已上报部分）':'')+'。缓存输入已计入输入。'];
+ if(m.hide)out.push('','已隐藏标题、提问、任务说明和答复正文。');
+ out.push('','## 代理工作','','| 代理 | 状态 | 工具调用 | 失败 | 答复 | 输入 Token | 其中缓存 | 输出 Token | 总 Token |',
+  '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+ for(const [i,a] of m.people.entries()){
+  const s=m.stats.agents[i],u=a.usage;
+  out.push('| '+[safe(a.name),label[phase(a)],sum(s.tools,t=>t.count),s.failed,s.results.length,
+   int(u?.input_tokens),int(u?.cached_input_tokens),int(u?.output_tokens),int(total(a))].join(' | ')+' |');
+ }
+ if(m.stats.links.length){
+  out.push('','## 分派、联络与交付','','| 发送方 | 接收方 | 事件 | 次数 | 首次 | 最近 |','| --- | --- | --- | ---: | --- | --- |');
+  for(const l of m.stats.links)out.push('| '+[safe(m.name(l.src)),safe(m.name(l.dst)),kind[l.kind],l.count,exportTime(l.first),exportTime(l.last)].join(' | ')+' |');
+ }
+ out.push('','## 提问与工作记录','','以下按时间排列。时间先后不代表任务归属，联络记录不代表对方已读。');
+ const records=fileRows(m).filter(e=>!e.tool);
+ if(!records.length)out.push('','暂无提问、进度或答复。');
+ for(const e of records){
+  out.push('','### '+exportTime(e.at)+' · '+e.title+' · '+safe(e.from)+(e.to?' → '+safe(e.to):'')+(e.attachments?' · '+e.attachments+' 个附件':''),'');
+  // Indented literal blocks preserve text without rendering links or HTML.
+  out.push(e.text.replace(/\r\n?/g,'\n').split('\n').map(s=>'    '+s).join('\n'));
+ }
+ if(m.stats.agents.some(a=>a.tools.length)){
+  out.push('','## 工具统计','','| 代理 | 工具 | 调用 | 失败 |','| --- | --- | ---: | ---: |');
+  for(const [i,a] of m.stats.agents.entries())for(const t of a.tools)out.push('| '+[safe(m.people[i].name),safe(t.name),t.count,t.failed].join(' | ')+' |');
+ }
+ return out.join('\n')+'\n';
+}
+function downloadBoardFile(blob,filename){
+ if(!blob?.size)throw new Error('empty file');
+ const link=document.createElement('a');
+ link.href=URL.createObjectURL(blob);link.download=filename;
+ document.body.appendChild(link);
+ try{link.click()}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),30000)}
+}
+function updateFilePrivacy(){
+ $('#privacyHint').textContent=$('#hideCopy').checked?'仍包含代理名、工具类别和时间。分享前请检查。':'文件仅在本机生成，可能包含你的提问和代理答复。';
+}
+function openFlowFiles(){
+ const detail=view==='replay'&&frozen?frozen:snap?.detail;
+ if(!detail?.agents?.length)return notify('当前没有可导出的轮次');
+ const round=snap.runs.filter(r=>r.sid===detail.run.sid).reverse().findIndex(r=>r.tid===detail.run.tid)+1;
+ fileSnapshot={detail,round,now:detail.capturedAt||snap.now};
+ $('#fileScope').textContent='第 '+pad(round)+' 轮 · '+(detail.questions?.length||0)+' 条提问 · '+(detail.agents.length-1)+' 个子代理 · 截至 '+clock(fileSnapshot.now);
+ $('#fileHint').textContent='';
+ updateFilePrivacy();
+ flowFiles.showModal();
+}
+async function saveFlowFile(format){
+ if(!fileSnapshot||!['png','md','csv'].includes(format)||flowFiles.hasAttribute('aria-busy'))return;
+ const snapshot=fileSnapshot;
+ const controls=flowFiles.querySelectorAll('button,input');
+ const busy=value=>{
+  if(value)flowFiles.setAttribute('aria-busy','true');else flowFiles.removeAttribute('aria-busy');
+  for(const el of controls)el.disabled=value;
+ };
+ busy(true);
+ try{
+  $('#fileHint').textContent='正在生成文件…';
+  const m=fileModel(snapshot,$('#hideCopy').checked);
+  const date=exportTime(m.d.run.start||m.now).replace(/[-:]/g,'').replace(' ','-');
+  const filename='提问流转-'+date+'-第'+pad(m.round)+'轮'+(m.hide?'-隐藏正文':'')+'.'+format;
+  const blob=format==='png'?await exportFlowPng(m):new Blob(['\ufeff',format==='md'?flowMarkdown(m):flowCSV(m)],
+   {type:(format==='md'?'text/markdown':'text/csv')+';charset=utf-8'});
+  if(!flowFiles.open||fileSnapshot!==snapshot)return;
+  downloadBoardFile(blob,filename);
+  flowFiles.close();
+  notify('已请求下载 '+filename);
+ }catch(error){
+  $('#fileHint').textContent=error instanceof RangeError?error.message:
+   format==='png'?'图片生成失败，请重试或改用 Markdown 工作记录。':'导出失败，请重试。';
+ }finally{busy(false)}
+}
+flowFiles.querySelector('.closeFiles').onclick=()=>flowFiles.close();
+flowFiles.addEventListener('close',()=>{if(!flowFiles.open)fileSnapshot=null});
+$('#hideCopy').onchange=updateFilePrivacy;
+for(const btn of flowFiles.querySelectorAll('[data-format]')){
+ btn.insertAdjacentHTML('beforeend',ico('save'));
+ btn.onclick=()=>saveFlowFile(btn.dataset.format);
+}

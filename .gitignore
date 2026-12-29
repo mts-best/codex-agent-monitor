@@ -1,0 +1,25 @@
+# Local labels contain conversation IDs and custom task descriptions.
+/labels.json
+.env
+.env.*
+*.sqlite*
+*.db
+*.log
+*.jsonl
+*.zip
+*.png
+*.jpg
+*.jpeg
+*.csv
+/exports/
+/提问流转-*.md
+/协作复盘-*.md
+/sessions/
+/.codex/
+__pycache__/
+*.py[cod]
+/.venv/
+/.pytest_cache/
+node_modules/
+.DS_Store
+Thumbs.db

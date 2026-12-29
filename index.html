@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>协作现场 · Codex</title><link rel="stylesheet" href="app.css"><link rel="icon" href="data:,"><script src="app.js" defer></script></head>
+<body>
+<header><button class="small menu" data-action="menu" aria-label="打开会话列表">☰</button>
+<button class="brand" data-action="home"><svg viewBox="0 0 34 34" width="34" height="34" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#152f32"/><g stroke="#86f4d2" stroke-width="2" fill="none" stroke-linecap="round"><path d="M8 10h6l7 14h5M8 24h6l7-14h5M8 17h18"/></g><g fill="#fff"><circle cx="9" cy="10" r="2.3"/><circle cx="9" cy="24" r="2.3"/><circle cx="25" cy="17" r="2.3"/></g></svg>协作现场 <span>CODEX</span></button>
+<div class="topright"><span id="sync" role="status">正在连接本机</span><button class="small" data-action="refresh" title="立即同步" aria-label="立即同步">↻</button><button class="small help" data-action="help">使用说明</button></div></header>
+<div class="layout">
+<aside id="side">
+<button id="home" class="home" data-action="home"><svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="1" y="1" width="6" height="6" rx="1"/><rect x="11" y="1" width="6" height="6" rx="1"/><rect x="1" y="11" width="6" height="6" rx="1"/><rect x="11" y="11" width="6" height="6" rx="1"/></svg>实时总览<span id="boardCount"></span></button>
+<label class="searchbox"><svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.4"/><path d="m12 12 4 4"/></svg><input id="query" aria-label="搜索对话或项目" placeholder="搜索对话或项目" autocomplete="off"></label>
+<div id="sessions"></div>
+<div class="foot"><label><input type="checkbox" checked id="auto"> 自动加入活跃对话</label><span>点 ＋ 固定到总览，点标题查看详情</span></div>
+</aside>
+<main>
+<div id="notice" role="alert" hidden></div>
+<div id="turnNav" class="mapShell" hidden>
+<div class="mapNav"><button class="goHome" data-action="home">← 实时总览</button><nav class="mapViews" aria-label="对话视图"></nav><button class="openSide" data-action="menu">切换对话　⌄</button></div>
+<div class="trip"><button class="railArrow" data-action="railPrev" aria-label="向前浏览轮次">‹</button><div class="turnRail" aria-label="对话轮次"></div><button class="railArrow" data-action="railNext" aria-label="向后浏览轮次">›</button></div>
+</div>
+<div id="main"><div class="empty">正在读取本地 Codex 会话…</div></div>
+</main></div>
+<dialog id="flowFiles" aria-labelledby="flowFilesTitle">
+<button type="button" class="closeFiles" aria-label="关闭导出窗口">×</button>
+<h2 id="flowFilesTitle">导出提问流转</h2>
+<p id="fileScope"></p>
+<div class="fileTypes">
+<button type="button" data-format="png"><b>PNG</b><span>高清流转图<small>完整关系图、提问摘要和子代理通信</small></span></button>
+<button type="button" data-format="md"><b>MD</b><span>Markdown 工作记录<small>提问与答复、代理分工、工具统计和 Token 用量</small></span></button>
+<button type="button" data-format="csv"><b>CSV</b><span>事件明细表<small>每条记录的时间、方向、正文、工具状态和耗时</small></span></button>
+</div>
+<label class="hideCopy"><input type="checkbox" id="hideCopy">隐藏标题和正文</label>
+<p id="privacyHint"></p><p id="fileHint" role="status"></p>
+</dialog>
+<dialog id="info"><button class="close small" data-action="close" aria-label="关闭说明">×</button>
+<h2>怎么看这个页面</h2>
+<p><b>切换对话</b>　点左上角菜单或「切换对话」打开会话列表。五个详情页共用顶部轮次条。切换视图时保留所选轮次，切换轮次时保留当前视图。当前标签页会记住每个对话的浏览位置，重新打开有新任务的对话时优先显示最新一轮。</p>
+<p><b>提问流转</b>　点击对话标题，从顶部选择一轮。点击首问或追问查看原文，点击代理、连线或答复查看工作记录。两个主代理图标表示同一线程的分派与汇合。虚线表示联络，连线数字是同类事件次数。工具图仅列前五项。</p>
+<p><b>子代理通信</b>　图下方按通信双方分组。箭头颜色对应发送方，数字表示该方向的记录数。点击箭头会高亮双方并显示记录。</p>
+<p><b>导出本轮</b>　导出窗口打开时固定当前轮次和数据时间。PNG 包含完整流程及摘要。Markdown 适合阅读工作记录，CSV 可在表格工具中筛选单条事件。隐藏标题和正文后仍保留代理名、工具类别与时间，请在分享前检查。</p>
+<p><b>追踪流转</b>　播放沿完整关系图逐条高亮事件，拖动滑块可定位。追问后至下次追问前的活动仅按时间统计，不推断任务归因。需要还原某一时刻的可见状态时，请切换「工作回看」。所选对话会显示提问摘要和当前轮次原文，分享屏幕前请核对。</p>
+<p><b>工作现场</b>　选择一个对话，点击代理卡片筛选右侧动态。关键动态保留每个代理最新的工具、运行中或失败的调用和所有公开进展与通信。切换「工具」可看其他调用，连续同类操作会合并展示。</p>
+<p><b>工作回看</b>　按事件步进，跳过没有活动的时间。回看使用进入时的快照，可跳至下次失败或下一份答复。点「返回现场」继续同步。回看期间侧栏仍会更新。</p>
+<p><b>优化复盘</b>　查看失败、耗时、并行和输入缓存情况。点「查看现场」核对前后事件。对照轮次限同一对话内已完成的任务。导出的 Markdown 包含标题、代理名、工具名和统计建议，请确认后再分享。</p>
+<p><b>实时总览</b>　每 2 秒只读查询一次本机数据。自动加入最近仍在执行的对话，点 ＋ 可长期固定多个会话。没有活跃或固定的对话时，展示最近两条记录。固定项跟随各自最新一轮。</p>
+<p><b>工作记录</b>　点击对话或代理查看当前轮次。任务成果采用代理公开的最终答复。工具只列类别、可识别的程序或工具名、起止状态，不显示命令参数、原始输出或私有推理。工具失败不一定代表整轮失败。</p>
+<p><b>通信</b>　按本地协作事件显示分派、联络和回报。没有正文时只显示方向和时间，不代表已读。手工设置的任务标签用于说明分工。</p>
+<p><b>用量</b>　当前轮次按每个线程最后一次的累计记录相加，包含多次模型调用。缓存输入已经计入输入。Token 数不能直接换算成费用或额度。额度来自当前监看范围内最新的 Codex 账户快照，会有延迟。过期或缺失时不推算。</p>
+<p><b>来源与范围</b>　读取本机 Codex 的会话索引、活动记录和用量日志。最多列出最近 500 个未归档对话、每个最近 24 轮。超过 15 分钟没有可见更新的执行状态会标记为待确认。程序只在 127.0.0.1 运行。公开回复可能含私人内容，请谨慎分享。</p>
+</dialog><div id="toast" role="status"></div>
+</body></html>
