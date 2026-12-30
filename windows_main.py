@@ -46,7 +46,7 @@ def main(folder=None):
             return
     home = os.path.normcase(str(directory.resolve()))
     # An older EXE may be running with an incompatible page and API.
-    name = "Local\\CodexAgentMonitor-0.3.0-" + sha256(home.encode("utf-8")).hexdigest()[:24]
+    name = "Local\\CodexAgentMonitor-0.4.0-" + sha256(home.encode("utf-8")).hexdigest()[:24]
     ctypes.set_last_error(0)
     event = kernel.CreateEventW(None, False, False, name)
     already_running = ctypes.get_last_error() == 183  # ERROR_ALREADY_EXISTS

@@ -5,6 +5,10 @@
 <header><button class="small menu" data-action="menu" aria-label="打开会话列表">☰</button>
 <button class="brand" data-action="home"><svg viewBox="0 0 34 34" width="34" height="34" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#152f32"/><g stroke="#86f4d2" stroke-width="2" fill="none" stroke-linecap="round"><path d="M8 10h6l7 14h5M8 24h6l7-14h5M8 17h18"/></g><g fill="#fff"><circle cx="9" cy="10" r="2.3"/><circle cx="9" cy="24" r="2.3"/><circle cx="25" cy="17" r="2.3"/></g></svg>协作现场 <span>CODEX</span></button>
 <div class="topright"><span id="sync" role="status">正在连接本机</span><button id="chooseSource" class="small" aria-label="数据源" title="选择数据源"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="5" rx="8.5" ry="3.2"/><path d="M3.5 5v14c0 4 17 4 17 0V5M3.5 12c0 4 17 4 17 0"/></svg><span>数据源</span><b id="sourceType"></b></button><button class="small" data-action="refresh" title="立即同步" aria-label="立即同步">↻</button><button class="small help" data-action="help">使用说明</button></div></header>
+<nav id="studioLinks" aria-label="工作复用">
+<button data-studio="start"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h10l5 6-5 6H3m14-12h4v12h-4M4 10v4l4-2z"/></svg>工作复刻</button>
+<button data-studio="library"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h5v16H3zM8 6h5v14H8zM14 5l4-1 4 15-4 1zM3 8h5"/></svg>经验库</button>
+</nav>
 <div class="layout">
 <aside id="side">
 <button id="home" class="home" data-action="home"><svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="1" y="1" width="6" height="6" rx="1"/><rect x="11" y="1" width="6" height="6" rx="1"/><rect x="1" y="11" width="6" height="6" rx="1"/><rect x="11" y="11" width="6" height="6" rx="1"/></svg>实时总览<span id="boardCount"></span></button>
@@ -21,6 +25,7 @@
 </div>
 <div id="main"><div class="empty">正在读取本地 Codex 会话…</div></div>
 </main></div>
+<section id="studio" aria-label="工作复用" hidden></section>
 <dialog id="flowFiles" aria-labelledby="flowFilesTitle">
 <button type="button" class="closeFiles" aria-label="关闭导出窗口">×</button>
 <h2 id="flowFilesTitle">导出提问流转</h2>
@@ -66,6 +71,8 @@
 <p><b>工作现场</b>　选择一个对话，点击代理卡片筛选右侧动态。关键动态保留每个代理最新的工具、运行中或失败的调用和所有公开进展与通信。切换「工具」可看其他调用，连续同类操作会合并展示。</p>
 <p><b>上下文透视</b>　从左侧选择任一代理，查看整个线程的输入趋势和压缩时间。最近一次输入占窗口的比例仅供估算。选择压缩记录可以核对有保留证据的公开问答。切换到「提问与需求」查看当前轮次的原话、助手公开整理稿及本地提取的要点。未核实的内容仍可能被概括保留。</p>
 <p><b>工作回看</b>　按事件步进，跳过没有活动的时间。回看使用进入时的快照，可跳至下次失败或下一份答复。点「返回现场」继续同步。回看期间侧栏仍会更新。</p>
+<p><b>工作复刻</b>　打开对话后点「工作复刻」，默认选中当前轮。可跨页选择同一对话最多 24 轮，按时间提取可见提问、进展、分工、工具类型和答复。勾选、编辑、调整步骤顺序，再预览提示词或 SKILL.md。不会重放命令。历史信息可能不完整，分享和安装前请检查敏感信息和不适用的指令。</p>
+<p><b>经验库</b>　主动保存后才写入当前用户的本机经验库。可搜索、收藏、编辑或另存副本。下载 ZIP 只包含所选技能，安装会在本机 Codex 的 skills 目录新建文件夹，重名时请改标识。切换看板数据源不会改变经验库和安装位置。删除经验不会卸载已安装的 Skill。</p>
 <p><b>优化复盘</b>　查看失败、耗时、并行和输入缓存情况。点「查看现场」核对前后事件。对照轮次限同一对话内已完成的任务。导出的 Markdown 包含标题、代理名、工具名和统计建议，请确认后再分享。</p>
 <p><b>实时总览</b>　每 2 秒只读查询一次本机数据。自动加入最近仍在执行的对话，点 ＋ 可长期固定多个会话。没有活跃或固定的对话时，展示最近两条记录。固定项跟随各自最新一轮。</p>
 <p><b>工作记录</b>　点击对话或代理查看当前轮次。任务成果采用代理公开的最终答复。工具只列类别、可识别的程序或工具名、起止状态，不显示命令参数、原始输出或私有推理。工具失败不一定代表整轮失败。</p>

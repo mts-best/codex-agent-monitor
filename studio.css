@@ -1,0 +1,119 @@
+/* The workspace sits above the live board and preserves its scroll position. */
+#studioLinks,#studioDrawer{display:flex;gap:4px;align-items:center}
+#studioLinks{margin-left:10px;border-left:1px solid var(--line);padding-left:16px}
+#studioDrawer{display:none}
+:is(#studioLinks,#studioDrawer) button{display:flex;align-items:center;gap:7px;white-space:nowrap;padding:7px 12px;color:var(--ink2);font-size:13px;font-weight:600}
+:is(#studioLinks,#studioDrawer) svg{fill:none;stroke:currentColor;stroke-linejoin:round;stroke-width:1.7;width:18px;height:18px}
+:is(#studioLinks,#studioDrawer) button:is(:hover,[aria-current=true]){background:var(--tint);color:var(--mint)}
+.studioMode{overflow:hidden}
+.studioMode header .menu{display:none}
+#studio{position:fixed;inset:var(--head) 0 0;z-index:5;overflow:auto;overscroll-behavior:contain;background:radial-gradient(ellipse at 74% -26%,#10303d77,transparent 58%),var(--bg);overflow-wrap:anywhere}
+#studio[aria-busy=true]{cursor:progress}
+#studio [hidden]{display:none!important}
+.wbPage{max-width:1510px;padding:18px var(--gutter) 28px;margin:auto}
+.wbFlex,.wbBetween{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
+.wbBetween{justify-content:space-between}
+.wbNav{margin-bottom:19px}
+.wbTitle{margin-bottom:24px}
+#studio h1{font-size:clamp(22px,2vw,28px);letter-spacing:.6px}
+#studio p,#studio small,#wbPager{color:var(--hint);font-size:12px;line-height:1.7}
+#studio p{margin-top:6px;font-size:13px}
+#studio h2{font-size:16px}
+#studio em{font:600 13px Consolas,monospace;color:var(--mint);font-style:normal;margin-right:5px}
+.wbPanel{background:var(--surface);border:1px solid var(--line);border-radius:16px;min-width:0;padding:clamp(14px,1.55vw,24px)}
+.wbBtn{min-width:0;display:inline-flex;justify-content:center;align-items:center;gap:6px;background:var(--surface2);border:1px solid #2a415b;color:var(--ink2);font-size:13px;font-weight:580;padding:7px 14px}
+.wbBtn:not(:disabled):hover,.wbBtn[aria-pressed=true]{color:var(--mint);background:var(--tint);border-color:#366a75}
+.wbBtn.wbPrimary{background:var(--mint);border-color:var(--mint);color:#07282c}
+.wbBtn.wbPrimary:not(:disabled):hover{color:#06212b;background:#a0ffeb}
+.wbBtn.wbWide{width:100%;margin-top:18px;padding:11px}
+.wbBtn.wbLink,.wbBtn.wbStar{background:none;border:0;padding:4px 0;color:var(--mint)}
+.wbBtn.wbLink:not(:disabled):hover,.wbBtn.wbStar:not(:disabled):hover{background:transparent;text-decoration:underline}
+.wbNav>.wbLink{color:var(--hint)}
+.wbBtn.wbDanger{color:#ffbca9}
+.wbBtn.wbStar{font-size:23px;line-height:1;color:var(--hint);width:32px}
+.wbBtn.wbStar[aria-pressed=true]{color:#ffc77d}
+.wbBtn.wbMini{font-size:15px;padding:1px 7px}
+#wbError{position:sticky;top:8px;z-index:2;background:#37291e;color:#ffcf9b;border:1px solid #704e30;border-radius:9px;margin-bottom:18px;padding:12px}
+#studio :is(input:not([type=checkbox],[type=radio]),textarea,select){font:inherit;display:block;width:100%;min-width:0;background:#081627;border:1px solid #293f57;border-radius:8px;padding:9px 11px;color:var(--ink);font-size:14px;line-height:1.55}
+#studio input::placeholder,#studio textarea::placeholder{color:#809ab5}
+#studio textarea{resize:vertical;min-height:56px}
+#studio textarea:focus-visible{outline:2px solid var(--mint)}
+#studio select{width:auto;padding:3px 7px;font-size:12px}
+#studio input:is([type=checkbox],[type=radio]){accent-color:var(--mint);width:15px;height:15px;flex:none;cursor:pointer;margin:0;vertical-align:middle}
+.wbPicker,.wbEditor,.wbPair,.wbForms,#wbCards{display:grid;gap:18px;align-items:start}
+.wbPicker{grid-template-columns:1fr 1.22fr .91fr}
+#wbSearch{margin:14px 0 10px}
+#wbTotal,#wbSelected{color:var(--mint);font-size:13px}
+.wbTools{padding:12px 0 10px}
+.wbList{max-height:clamp(310px,calc(100vh - 413px),720px);overflow:auto;scrollbar-width:thin;scrollbar-color:#375470 transparent}
+.wbList button,.wbList label,.wbMode{width:100%;display:flex;gap:12px;padding:13px;border:1px solid transparent;border-bottom-color:#203449;cursor:pointer;text-align:left;align-items:baseline;color:var(--ink2);border-radius:9px}
+.wbList button{flex-direction:column;gap:3px;align-items:stretch}
+.wbList strong{font-weight:550;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.wbList :is(button,label):hover,.wbMode:hover{background:#12243a}
+.wbList button[aria-pressed=true],.wbList label:has(:checked),.wbMode:has(:checked){color:#b2ffef;background:#11313e;border-color:#28615f}
+.wbList small,.wbMode small{display:block}
+.wbMode{margin-top:14px;background:#0b1829;border-color:var(--line)}
+.wbMode small{margin-top:4px}
+#wbPager{margin-top:12px}
+.wbEmpty{text-align:center;padding:48px 15px;grid-column:1/-1}
+.wbEmpty .wbBtn{margin-top:18px}
+.wbTag{border:1px solid #29445c;background:#13263c;border-radius:6px;padding:3px 8px;color:#b6d0e7;font-size:12px}
+.wbSummary{margin-bottom:20px}
+.wbSummary .wbTag:first-child,#wbCards .wbBetween .wbTag{background:#10333b;color:var(--mint);border-color:#20585e}
+#studio .wbSummary small{color:#ffcc91}
+.wbEditor{grid-template-columns:minmax(0,1.24fr) minmax(0,1fr)}
+.wbForms{grid-template-columns:minmax(0,1fr)}
+.wbPair{gap:12px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.wbField{color:var(--ink2);font-size:13px;display:grid;gap:6px;margin-top:15px}
+.wbStep{position:relative;display:grid;gap:10px;margin-top:16px;padding:14px;border-radius:12px;border:1px solid #275260;background:#0d2132}
+.wbStep+.wbStep:before{content:"";position:absolute;left:25px;top:-17px;height:16px;border-left:2px dotted #387e84}
+.wbStep label{font-weight:600;color:var(--mint);cursor:pointer}
+.wbStep:not(:has(:checked)){opacity:.65;border:1px dashed #425773;background:transparent}
+.wbStep:focus-within{opacity:1}
+.wbPreview{position:sticky;top:14px;display:flex;flex-direction:column;gap:10px;max-height:max(365px,calc(100dvh - var(--head) - 103px - var(--wbOffset,0px)))}
+.wbForms>.wbPanel{scroll-margin-top:14px}
+#wbContent{color:#c9deef;font:13px/1.8 Consolas,"Microsoft YaHei",monospace;background:#081524;border-radius:9px;border:1px solid #21374b;min-height:100px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:2;padding:16px;margin:0;scrollbar-color:#375470 transparent;scrollbar-width:thin}
+.wbExports .wbBtn{flex:1;padding:10px 6px}
+#studio #wbInstalled{color:var(--mint)}
+#wbInstalled:empty{display:none}
+.wbFooter{position:sticky;bottom:10px;margin:18px auto 0;padding:10px 16px;background:#102338;border:1px solid #30516c;box-shadow:0 8px 25px #010c1cbd;border-radius:13px}
+.wbFooter [data-studio=jump]{display:none}
+.wbFooter .wbLink{padding-inline:5px}
+.wbFooter [data-studio=start]{color:var(--hint)}
+.wbFilters{margin:16px 0 22px}
+#studio #wbFilter{max-width:480px}
+#wbCards{grid-template-columns:repeat(auto-fill,minmax(min(100%,325px),1fr));align-items:stretch}
+#wbCards article{display:flex;flex-direction:column;gap:12px;background:linear-gradient(128deg,#112639,#0c192b 65%)}
+#wbCards article p{margin:0 0 auto;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.wbTags{gap:6px}
+.wbCardActions{border-top:1px solid var(--line);padding-top:10px}
+@media(max-width:1030px){
+ #studioLinks{display:none}
+ #studioDrawer{display:flex}
+ #studioDrawer button{flex:1;background:#132943;justify-content:center;padding-inline:5px}
+ .wbPicker{grid-template-columns:1fr 1.3fr}
+ .wbPicker .wbPanel:last-child{grid-column:1/-1}
+ .wbMode{margin-top:8px}
+}
+@media(max-width:850px),(max-height:560px){
+ .wbEditor{grid-template-columns:minmax(0,1fr)}
+ .wbPreview{position:static;max-height:none}
+ #wbContent{max-height:55vh}
+ .wbFooter [data-studio=jump]{display:inline-flex}
+}
+@media(max-width:670px){
+ .wbPage{padding:12px}
+ .wbPicker,.wbPair{grid-template-columns:minmax(0,1fr)}
+ .wbPair{gap:0}
+ .wbList{max-height:285px}
+ #wbSessions{max-height:175px}
+ .wbBtn{font-size:12px;padding:7px 10px}
+ .wbFlex,.wbBetween{gap:6px}
+ .wbFooter{padding:8px;bottom:4px}
+ .wbFooter .wbLink{padding-inline:2px}
+ .wbFooter #wbSave{margin-left:auto}
+ #wbSave small{display:none}
+ .wbStep{padding:10px}
+ .wbTitle{margin-bottom:15px}
+ .wbPicker,.wbEditor,.wbForms,#wbCards{gap:12px}
+}

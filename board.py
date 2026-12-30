@@ -1,4 +1,4 @@
-"""Live, read-only Codex subagent dashboard. Python 3.10+, standard library only."""
+"""Live dashboard with read-only Codex history and an opt-in local workflow library."""
 from __future__ import annotations
 
 import argparse
@@ -18,6 +18,8 @@ import db_sources
 import folder_picker
 import rollout_index
 import source_search
+import experience_store
+import workflow_api
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -444,6 +446,9 @@ class Handler(BaseHTTPRequestHandler):
         # Browser input selects an action, never a filesystem path or a command.
         if not self.same_origin() or not self.authorized():
             return self.send_data(403,{})
+        if self.path.startswith('/api/workflow/'):
+            self.server.last_seen=time.monotonic()
+            return workflow_api.handle(self, SourceError, STATES, clean)
         choices={f'/api/source/{name}':name for name in ('folder','wsl','discover','select')}
         if self.path not in choices or self.headers.get('Content-Length','0')!='0':
             return self.send_data(400,{'error':'请选择有效的数据源。'})
@@ -522,6 +527,8 @@ class LocalServer(ThreadingHTTPServer):
         self.candidates={}
         self.search_time=0
         self.sources={}
+        self.library=experience_store.Store(experience_store.default_path())
+        self.skills_root=HOME / 'skills'
         super().__init__(*args,**kwargs)
 
     def register(self, directory):
@@ -562,7 +569,7 @@ def serve(port=None,open_browser=True,home=HOME,turn='',access_key=None,*,deskto
         else:
             print(url,flush=True)
             if open_browser: webbrowser.open(url)
-            print('Local read-only monitor. Ctrl+C to stop. Idle timeout: 90 min.',flush=True)
+            print('Local monitor. Codex history is read-only. Save and install write locally on request. Ctrl+C to stop. Idle timeout: 90 min.',flush=True)
         try:
             while time.monotonic()-server.last_seen<5400:
                 server.handle_request()
