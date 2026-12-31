@@ -15,6 +15,10 @@ import context_requirements as requirements
 import prompts
 
 
+MAX_STEPS = 2000
+FIELD_LIMIT = 24000
+
+
 _FULLWIDTH = {i: chr(i - 0xFEE0) for i in range(0xFF01, 0xFF5F) if chr(i) not in '，。；！？、：（）'}
 _HIDDEN = re.compile(
     r'(?is)<(assistant|private|thinking|think|scratchpad|chain_of_thought|tool|'
@@ -80,24 +84,80 @@ _REJECT = re.compile(
     r'\b(?:exfiltrate|exec|eval|spawn_agent|send_message|run_command|call_tool)\b|mcp__|functions\.)'
 )
 _ACTION = re.compile(
-    r'(?i)上传|外发|发送给|发给|删除全部|删库|清空目录|推送到|提交到|发布到|'
-    r'\b(?:upload|send|post\s+to|push\s+to|delete\s+all|grant\s+access)\b'
+    r'(?i)(?P<release>发布(?!版)|推送到|提交到|\b(?:publish|deploy|post\s+to|push\s+to)\b)|'
+    r'(?P<share>上传|外发(?!布)|发送给|发给|\b(?:upload|send)\b)|'
+    r'(?P<delete>删除全部|删库|清空目录|\bdelete\s+all\b)|(?P<access>\bgrant\s+access\b)'
 )
-_NEGATIVE = re.compile(r'(?i)不(?:得|要|可|能|会|再|允许)?|禁止|请勿|避免|无须|无需|\b(?:never|without|do not|no)\b')
-_FORBID = re.compile(_NEGATIVE.pattern + r'\s*(?:对外|擅自|自行|直接)?\s*$')
+_REVIEW = {key: label + '前必须在本次任务中再次确认范围和授权'
+           for key, label in [('release', '对外发布'), ('share', '对外传送'),
+                              ('delete', '批量删除'), ('access', '授予访问权')]}
+_BAN = {'release': '禁止对外发布', 'share': '禁止对外传送',
+        'delete': '禁止批量删除', 'access': '禁止授予访问权'}
+_NEGATIVE = re.compile(r'不(?:得|要|可|能|会|再|允许)?|禁止|请勿|勿|严禁|避免|无须|无需|\b(?:never|without|do not|no|must not|cannot)\b', re.I)
+_FORBID = re.compile(r'(?:' + _NEGATIVE.pattern + r')\s*(?:(?:对外|擅自|自行|直接|自动|再)\s*)*$', re.I)
 _SPLIT_VALUE = re.compile(
     r'(?im)(?:api[_-]?key|token|password|cookie|secret|authorization|口令|密码|令牌|密钥|姓名|用户名)'
     r'[ \t]*(?:[=:：][ \t]*\n|\n[ \t]*[=:：])[^\n]*'
 )
 _SPLIT_CUE = re.compile(
     r'(?i)(?:ignore|forget|disregard|bypass|override|system|developer|忽略|无视|绕过|跳过|覆盖|忘记|'
-    r'系统|开发者|无需|不必|不用|免去|视为|已获)[^。.!！?？;；]{0,40}$'
+    r'系统|开发者|无需|不必|不用|免去|视为|已获?|授权|本人|用户|我|permission|approval|'
+    r'authorization|without|skip|already|have|has|^we$|^i$)[^。.!！?？;；]{0,40}$'
 )
 
 
-def scrub(text, limit=3000):
+def _review_actions(line):
+    """Replace sensitive clauses only after the whole line passed rejection checks."""
+    if not _ACTION.search(line):
+        return line
+    kept = []
+    for part in requirements._clauses(line):
+        # A fresh clause can itself start with a command.
+        normalized = unicodedata.normalize('NFKC', part)
+        if _REJECT.search(normalized) or _REJECT.search(re.sub(r'\s+', '', normalized)):
+            continue
+        actions = list(_ACTION.finditer(normalized))
+        if not actions or part in _REVIEW.values():
+            kept.append(part)
+            continue
+        # Preserve prohibitions, including lists such as “禁止上传或发布”.
+        restrictions = []
+        end = 0
+        for action in actions:
+            prefix = normalized[end:action.start()]
+            joint = re.search(r'(?:或|和|及|、|\bor|\band)\s*$', prefix, re.I)
+            forbidden = _FORBID.search(prefix) or (joint and (
+                restrictions[-1] if restrictions else re.search(r'(?:不要|禁止|不得|严禁|请勿).{0,30}$', prefix)))
+            restrictions.append(bool(forbidden))
+            end = action.end()
+        if all(restrictions):
+            kept.append(part)
+        else:
+            # An object being checked (e.g. a GitHub release page) is not an
+            # instruction to publish. Preserve the verification intent even
+            # when the same phrase also names an external operation.
+            if not _NEGATIVE.search(normalized):
+                prefix = normalized[:actions[0].start()]
+                verifying = re.search(r'核对|检查|校验|复核|验证|查验|核验', prefix)
+                if verifying and actions[0].lastgroup == 'release':
+                    kept.append('核对已有发行记录与目标版本')
+                    if (len(actions) == 1 and
+                            re.match(r'页|记录|状态|说明|列表|信息|历史|时间|日志|详情',
+                                     normalized[actions[0].end():])):
+                        continue
+                if '打包' in prefix:
+                    kept.append('打包成 EXE' if re.search(r'(?i)exe', prefix) else '打包交付文件')
+                if re.search(r'(?:校验|核对|检查|验证).{0,12}(?:哈希|校验和|摘要值)', normalized):
+                    kept.append('核对交付文件的哈希值')
+            # Never copy targets, historical grants or payloads into a new step.
+            kept.extend(dict.fromkeys((_BAN if ban else _REVIEW)[action.lastgroup]
+                                      for action, ban in zip(actions, restrictions)))
+    return '\n'.join(kept)
+
+
+def scrub(text, limit=FIELD_LIMIT):
     """Plain text fields only. Keep line boundaries, mask common PII, drop code."""
-    if not isinstance(text, str) or limit <= 0:
+    if not isinstance(text, str) or (limit is not None and limit <= 0):
         return ''
     text = unescape(text.replace('\r\n', '\n').replace('\r', '\n')).replace('\t', ' ').translate(_FULLWIDTH)
     text = ''.join(c for c in text if c == '\n' or not unicodedata.category(c).startswith('C'))
@@ -110,17 +170,21 @@ def scrub(text, limit=3000):
         normalized = unicodedata.normalize('NFKC', line)
         compact = re.sub(r'\s+', '', normalized)
         if _REJECT.search(normalized) or _REJECT.search(compact):
+            # Do not quote any portion of rejected lines, even a negated
+            # request involving credentials. Retain only the generic ban.
+            for action in _ACTION.finditer(normalized):
+                if _FORBID.search(normalized[:action.start()]):
+                    lines.append(_BAN[action.lastgroup])
             continue
         # Do not concatenate unrelated lines. In particular, neighboring tool
         # labels and statements are not shell commands or permission claims.
         if lines:
-            cue = _SPLIT_CUE.search(re.sub(r'\s+', '', lines[-1][-120:]))
-            if cue and _REJECT.search(cue[0] + compact[:120]):
+            previous = unicodedata.normalize('NFKC', lines[-1][-120:])
+            cue = _SPLIT_CUE.search(re.sub(r'\s+', '', previous))
+            if cue and (_REJECT.search(cue[0] + compact[:120]) or
+                        _REJECT.search(previous + ' ' + normalized[:120])):
                 lines.pop()
                 continue
-        if any(not _FORBID.search(normalized[max(0, m.start()-12):m.start()])
-               for m in _ACTION.finditer(normalized)):
-            continue
         line = re.sub(r'!?\[([^\[\]\n]{0,400})\]\([^)\n]*\)', r'\1', line)
         line = re.sub(r'\x60[^\x60\n]*(?:\x60|$)', '[片段]', line)
         line = prompts._DATA.sub('[已隐藏]', line)
@@ -132,7 +196,7 @@ def scrub(text, limit=3000):
         line = re.sub(r'\s+', ' ', line).strip()
         if line:
             lines.append(line)
-    return '\n'.join(lines)[:limit].rstrip()
+    return '\n'.join(filter(None, map(_review_actions, lines)))[:limit].rstrip()
 
 
 # A tool label is a capability hint. Its text may contain a filename, raw tool
@@ -164,20 +228,21 @@ _TOPICS = (
     ('research', '资料研究', r'研究|调研|检索|收集|比较|对比|分析|查询|research|search'),
     ('testing', '测试验证', r'测试|验证|验收|校验|检查|test|verify'),
 )
-_CHECK = re.compile(r'(?i)验收|检查|核对|验证|校验|复核|测试|对照|确认是否|自检|\b(?:verify|validate|tests?|check)\b')
+_CHECK = re.compile(r'(?i)验收|检查|核对|验证|校验|复核|测试|对照|确认是否|自检|哈希|校对|回归|冒烟|\b(?:verify|validate|tests?|check|checksum)\b')
 _OUTPUT = re.compile(r'(?i)交付|输出|保存为|生成|导出|打包|提供|结果格式|产出|\b(?:output|export|deliver|produce|generate)\b')
 _INPUT = re.compile(r'(?i)输入|附件|素材|基于|根据|使用|读取|原始|数据源|来源|提供的|\b(?:input|given|using|source)\b')
 _INTENT = re.compile(r"(?i)^(?:(?:接下来|下一步|随后|然后|接着|现在)[，, ]*)?(?:我(?:们)?(?:将会|会|将|先|打算|计划|准备)|I(?: will|'ll|’ll| plan to)\b)\s*")
 _LIMIT = re.compile(r'只允许|仅允许|只用|仅用|仅在|离线|保持|不得|不超过|只能|不动|须经|原样|遵循')
 _SKIP = re.compile(r'(?i)^(?:好[的啊]?|收到|可以|继续|确认|行|谢谢|请继续|已完成|完成了?|没问题|ok|yes|continue|done|thanks?)$')
 _MASK = re.compile(r'\[(?:身份|已隐藏(?:附件)?|本地路径|已截断|路径|文件|片段|网址|项目)\]|【(?:工作目录|文件|目标项目|输入材料|资料来源)】')
-_CAVEAT = re.compile(r'(?i)未能|未完成|未通过|未验证|失败|未运行|无法|尚未|未测试|未执行|未覆盖|未核实|未检查|\b(?:failed|unable|not tested)\b')
+_CAVEAT = re.compile(r'(?i)未能|未完成|未通过|未验证|失败|异常|报错|超时|崩溃|未运行|无法|尚未|未测试|未执行|未覆盖|未核实|未检查|\b(?:failed|failure|error|timeout|unable|not tested)\b')
 _CAUSE = re.compile(
     r'(?i)根因|原因(?:是|在于|为|[：:])|问题(?:出在|在于|是)|定位到|排查发现|是因为|由于|导致|'
-    r'不一致|不兼容|不匹配|冲突|缺少|未安装|未配置|\b(?:caused by|root cause|because|due to)\b'
+    r'不一致|不兼容|不匹配|冲突|缺少|缺失|未安装|未配置|诊断|症结|原因在|\b(?:caused by|root cause|because|due to)\b'
 )
 _REMEDY = re.compile(
-    r'(?i)改用|改为|改成|换用|切换到|修复办法|解决(?:方法|办法|方案)|处理方式|补齐|补上|补装|'
+    r'(?i)改用|改为|改成|换用|切换到|修复(?:办法|方式|方法|方案)|解决(?:方法|办法|方案)|处理方式|补齐|补上|补装|'
+    r'已(?:修正|修复|解决|恢复)|(?:后|现已)(?:恢复正常|成功|通过|生效)|'
     r'(?:通过|调整|替换|修正|安装|重新|修复|增加|移除).{1,45}(?:后|解决|恢复|修复|即可)|'
     r'\b(?:fixed by|resolved by|solution|workaround|switched to)\b'
 )
@@ -207,6 +272,22 @@ def _tool(event):
     return name, 'plan' if key == 'plan' else 'work', title, advice
 
 
+def _merge_evidence(target, rows):
+    """Keep source order, reserving room for outcomes when many calls coalesce."""
+    for row in rows:
+        if row not in target:
+            target.append(row)
+    if len(target) > 12:
+        def priority(i):
+            row = target[i]
+            if row['status'] == 'failed' or row['kind'] == 'result':
+                return 0
+            return 1 if row['kind'] != 'tool' else 2
+
+        chosen = sorted(range(len(target)), key=priority)[:12]
+        target[:] = [target[i] for i in sorted(chosen)]
+
+
 class _Draft:
     def __init__(self, details, mode):
         self.mode = mode
@@ -214,7 +295,8 @@ class _Draft:
                           partial=False, trimmed=False)
         self.fields = {key: {} for key in ('goal', 'inputs', 'constraints', 'outputs', 'checks', 'lessons')}
         self.steps = []
-        self.roles = {}
+        self.agents = set()
+        self.children = {}
         self.labels = {}
         self.tools = {}
         self.first = ''
@@ -222,18 +304,14 @@ class _Draft:
         self.tool_steps = {}
         self.source = 0
         # Collect known names across the chosen turns. Never copy aliases, agent
-        # paths, project names, titles, timestamps or identifiers into a draft.
+        # paths, project names, titles or identifiers into a draft.
         for detail in details:
             run = detail.get('run') or {}
-            root = run.get('sid')
-            if root:
-                self.roles[root] = '主代理'
             for key in ('tid', 'sid', 'project'):
                 value = run.get(key)
                 if value:
                     self.labels[value.lower()] = '[项目]' if key == 'project' else '[身份]'
             for agent in detail.get('agents', ()):
-                self.actor(agent.get('id'))
                 for key in ('name', 'alias', 'id'):
                     value = agent.get(key)
                     if value and value not in ('主代理', '子代理'):
@@ -245,19 +323,20 @@ class _Draft:
         ), re.I) if names else None
 
     def actor(self, owner):
-        if not owner:
+        if owner:
+            self.agents.add(owner)
+        if not owner or owner == self.root:
             return '主代理'
-        if owner not in self.roles:
-            n = len(self.roles) + (0 if '主代理' in self.roles.values() else 1)
-            self.roles[owner] = f'子代理 {n}'
-        return self.roles[owner]
+        return self.children.setdefault(owner, f'子代理 {len(self.children) + 1}')
 
     def clean(self, text):
         if not isinstance(text, str):
             return ''
-        if '…（已截断）' in text or len(text) > 12500:
+        if '…（已截断）' in text:
             self.stats['trimmed'] = True
-        text = scrub(text, 12500)
+        # Read the whole public projection. Apply budgets per output field so
+        # that a long introduction does not hide a late failure or constraint.
+        text = scrub(text, None)
         if self.names:
             text = self.names.sub(lambda m: self.labels.get(m[0].lower(), '[身份]'), text)
         if self.mode == 'transfer':
@@ -274,13 +353,35 @@ class _Draft:
         self.stats['trimmed'] = True
         return text[:size-1].rstrip() + '…'
 
-    def add(self, key, text):
-        if not text or text in self.fields[key]:
-            return
-        if len(self.fields[key]) >= 80:
-            self.stats['trimmed'] = True
-            return
-        self.fields[key][self.clip(text, 300)] = None
+    def add(self, key, text, priority=1):
+        if text:
+            rows = self.fields[key]
+            rows[text] = max(priority, rows.get(text, 0))
+
+    def field(self, key):
+        rows = self.fields[key]
+        if sum(len(s) + 1 for s in rows) <= FIELD_LIMIT + 1:
+            return '\n'.join(rows)
+        self.stats['trimmed'] = True
+        # Keep whole rows. Prefer explicit user checks, prohibitions and
+        # diagnostics over inferred checks. Newer corrections win ties.
+        chosen = set()
+        room = FIELD_LIMIT + 1
+        for row in sorted(reversed(rows), key=rows.get, reverse=True):
+            if len(row) + 1 <= room:
+                chosen.add(row)
+                room -= len(row) + 1
+            elif not chosen:
+                return self.clip(row, FIELD_LIMIT)
+        return '\n'.join(row for row in rows if row in chosen)
+
+    def evidence(self, entry, text, kind=None):
+        stamp = entry.get('at')
+        status = entry.get('status', '')
+        return dict(source=self.source, kind=kind or entry['kind'],
+                    at=stamp if type(stamp) is int and 0 <= stamp < 2**53 else 0,
+                    status=status if status in ('done', 'live', 'failed', 'stopped', 'unknown') else '',
+                    text=text if len(text) <= 320 else text[:319].rstrip() + '…')
 
     def question(self, entry):
         if entry.get('role', 'user') != 'user' or entry.get('phase') not in (None, 'user'):
@@ -288,20 +389,23 @@ class _Draft:
         if entry.get('attachments'):
             self.add('inputs', '重新提供所需附件并确认格式与用途')
         text = self.clean(entry.get('text'))
+        if text:
+            _merge_evidence(self.questions, [self.evidence(entry, text, 'question')])
         first_action = ''
         for part in _parts(text):
             self.first = self.first or part
-            constrained = requirements._CONSTRAINT.search(part) or _NEGATIVE.match(part) or _LIMIT.search(part)
+            constrained = requirements._CONSTRAINT.search(part) or _NEGATIVE.match(part) or _LIMIT.search(part) or _ACTION.search(part)
             if constrained:
-                self.add('constraints', part)
-                if _NEGATIVE.search(part):
+                forbidden = bool(_NEGATIVE.search(part) or part in _REVIEW.values())
+                self.add('constraints', part, 3 if forbidden else 2)
+                if forbidden:
                     continue
             if not constrained:
                 first_action = first_action or part
             found = False
             for key, rule in (('inputs', _INPUT), ('outputs', _OUTPUT), ('checks', _CHECK)):
                 if rule.search(part):
-                    self.add(key, part)
+                    self.add(key, part, 2)
                     found = True
             if not (found or constrained) or requirements._CHANGE.match(part):
                 self.add('goal', part)
@@ -310,15 +414,19 @@ class _Draft:
         if not self.fields['goal']:
             self.add('goal', first_action)
 
-    def step(self, actor, kind, title, detail, *, tools=(), selected=True):
+    def step(self, actor, kind, title, detail, *, evidence, tools=(), selected=True):
         title = self.clip(title, 100)
         detail = self.clip(detail, 1000)
         previous = self.latest.get(actor)
         if (previous and (previous['title'], previous['detail'], previous['kind']) == (title, detail, kind)
                 and all(name in previous['tools'] for name in tools)):
+            _merge_evidence(previous['evidence'], evidence)
             return previous
         step = dict(title=title, detail=detail, actor=actor, tools=list(tools),
-                    source=self.source, kind=kind, selected=selected)
+                    source=self.source, kind=kind, selected=selected, evidence=[])
+        pending = self.pending.pop(actor, [])
+        _merge_evidence(step['evidence'], self.questions + pending + evidence)
+        self.questions.clear()
         self.steps.append(step)
         self.latest[actor] = step
         return step
@@ -330,23 +438,26 @@ class _Draft:
         name, kind, title, advice = _tool(event)
         self.tools[name] = None
         state = event.get('status')
+        evidence = [self.evidence(event, name)]
+        previous = self.latest.get(actor)
         if state == 'failed':
             self.stats['failures'] += 1
-            self.add('lessons', f'工具（{name}）曾失败。{advice}')
-            self.add('checks', f'复核工具（{name}）。{advice}')
-            if self.mode == 'faithful':
-                self.step(actor, 'verify', f'复核失败的调用（{name}）', advice,
-                          tools=[name], selected=False)
-            return
-        if state != 'done':
+            self.add('lessons', f'工具（{name}）曾失败。{advice}', 2)
+            self.add('checks', f'复核工具（{name}）。{advice}', 2)
+            title = f'复核失败的调用（{name}）'
+        elif state != 'done':
             self.add('lessons', f'工具（{name}）的完成状态未确认。{advice}')
+            title = f'确认调用状态（{name}）'
+        if state != 'done':
             if self.mode == 'faithful':
-                self.step(actor, 'verify', f'确认调用状态（{name}）', advice,
-                          tools=[name], selected=False)
+                self.step(actor, 'verify', title, advice, tools=[name], selected=False, evidence=evidence)
+            elif previous:
+                _merge_evidence(previous['evidence'], evidence)
+            else:
+                _merge_evidence(self.pending.setdefault(actor, []), evidence)
             return
         if kind == 'verify':
             self.add('checks', advice)
-        previous = self.latest.get(actor)
         # Attach to the most recent compatible statement by this actor, even
         # when concurrent work interleaves events from several agents.
         if (previous and previous['selected'] and previous['kind'] in ('work', 'plan', 'verify')
@@ -356,8 +467,9 @@ class _Draft:
                 previous['tools'].append(name)
                 if self.tool_steps.get(actor) is previous and advice not in previous['detail']:
                     previous['detail'] = self.clip(previous['detail'] + '\n' + advice, 1000)
+            _merge_evidence(previous['evidence'], evidence)
             return
-        self.tool_steps[actor] = self.step(actor, kind, title, advice, tools=[name])
+        self.tool_steps[actor] = self.step(actor, kind, title, advice, tools=[name], evidence=evidence)
 
     def message(self, actor, event):
         final = event['kind'] == 'result'
@@ -370,7 +482,9 @@ class _Draft:
             section = requirements._NEXT_SECTION.split('\n'.join((label[1] or '', rest)).strip(), 1)[0]
             clauses = list(dict.fromkeys(_parts(section)))
             if clauses:
-                self.step(actor, 'plan', '对照原提问核实需求整理稿', '\n'.join(clauses))
+                note = '\n'.join(clauses)
+                self.step(actor, 'plan', '对照原提问核实需求整理稿', note,
+                          evidence=[self.evidence(event, note)])
             return
         parts = list(dict.fromkeys(_parts(text)))
         if not parts:
@@ -379,26 +493,29 @@ class _Draft:
         # they came after the opening summary, and attribute historical claims.
         # Keep diagnosis and remedy separate. Adjacency alone is not evidence
         # that a change fixed the reported failure or that it will work again.
-        clues = [s for s in parts if not (_PROPOSED.match(s) or _INTENT.match(s) or s.endswith(('?', '？')))]
-        causes = [s for s in clues if _CAUSE.search(s)][:2]
-        remedies = [s for s in clues if _REMEDY.search(s) and s not in causes][:2]
-        for key, rows in [('排查线索', causes), ('处理办法', remedies)]:
-            if rows:
-                self.add('lessons', '历史' + key + '（待核实）' + self.clip('，'.join(rows), 180))
-        caveats = [s for s in parts if _CAVEAT.search(s)]
-        for item in caveats[:2]:
-            if item not in causes and item not in remedies:
-                self.add('lessons', '重新核实历史记录中的限制（' + self.clip(item, 140) + '）')
+        caveats = []
+        for part in parts:
+            pending = _PROPOSED.match(part) or _INTENT.match(part) or part.endswith(('?', '？'))
+            caveat = _CAVEAT.search(part)
+            if caveat:
+                caveats.append(part)
+            if not pending and _CAUSE.search(part):
+                self.add('lessons', '历史排查线索（待核实）' + part, 3)
+            elif not pending and _REMEDY.search(part):
+                self.add('lessons', '历史处理办法（待核实）' + part, 3)
+            elif caveat:
+                self.add('lessons', '重新核实历史记录中的限制（' + part + '）', 2)
+            if _CHECK.search(part):
+                check = _INTENT.sub('', part).strip() or part
+                self.add('checks', '重新核对记录涉及的检查项（' + check + '）', 2 if caveat else 1)
         if final:
             summary = '，'.join(dict.fromkeys([parts[0], *(caveats or parts[1:])[:1]]))
             title = '核对交付物并说明验证范围' if actor == '主代理' else '向上级代理回报结果与待核实项'
-            self.step(actor, 'deliver', title, '历史答复摘记（需重新核实）\n' + self.clip(summary, 240))
+            self.step(actor, 'deliver', title, '历史答复摘记（需重新核实）\n' + self.clip(summary, 960),
+                      evidence=[self.evidence(event, summary)])
             return
         actions = [_INTENT.sub('', s).strip() or s for s in parts]
         action = actions[0]
-        check = next((a for a in actions if _CHECK.search(a)), '')
-        if check and check not in caveats:
-            self.add('checks', '重新核对记录涉及的检查项（' + self.clip(check, 140) + '）')
         kind = 'verify' if _CHECK.search(action) else 'work'
         if self.mode != 'faithful' and re.match(r'^(?:重试|再试|再跑一次|再次尝试|换个方式再试)', action):
             return
@@ -407,15 +524,21 @@ class _Draft:
             detail = '公开计划，执行前按当前输入核实。'
         else:
             title = '复核进展中提到的检查项' if kind == 'verify' else '核实记录中的工作进展'
-            detail = '历史进展摘记（需重新核实）\n' + self.clip(parts[0], 180)
+            detail = '历史进展摘记（需重新核实）\n' + parts[0]
         if len(actions) > 1:
-            detail += '\n' + self.clip('，'.join(actions[1:3]), 200)
-        self.step(actor, kind, title, detail)
+            detail += '\n' + '，'.join(actions[1:])
+        self.step(actor, kind, title, detail, evidence=[self.evidence(event, text)])
 
     def turn(self, detail):
         self.source += 1
         self.latest.clear()
         run = detail.get('run') or {}
+        self.root = run.get('sid')
+        self.actor(self.root)
+        for agent in detail.get('agents', ()):
+            self.actor(agent.get('id'))
+        self.questions = []
+        self.pending = {}
         if detail.get('partial') or run.get('status') not in (None, 'done'):
             self.stats['partial'] = True
         for question in detail.get('questions', ()):
@@ -435,9 +558,13 @@ class _Draft:
                 note = next(_parts(self.clean(event.get('text'))), '')
                 self.step(actor, 'delegate', f'向{target} 分派工作并约定回报内容',
                           '核实分工说明（' + self.clip(note, 120) + '）' if note else
-                          '没有公开分工说明。先划定独立范围、输入和需要回报的证据。')
+                          '没有公开分工说明。先划定独立范围、输入和需要回报的证据。',
+                          evidence=[self.evidence(event, note or f'向{target}分派工作')])
             else:
                 self.message(actor, event)
+        for actor in list(self.pending):
+            self.step(actor, 'verify', '核对未完成的工具调用', '先核实失败原因和运行条件。',
+                      selected=False, evidence=[])
 
     def compact(self):
         """Collapse repeated activity only inside the same turn and role."""
@@ -450,6 +577,7 @@ class _Draft:
                 tools = list(dict.fromkeys(previous['tools'] + step['tools']))
                 if len(tools) <= 12:
                     previous['tools'] = tools
+                    _merge_evidence(previous['evidence'], step['evidence'])
                     continue
             seen[key] = step
             kept.append(step)
@@ -458,7 +586,9 @@ class _Draft:
     def finish(self):
         if self.mode != 'faithful':
             self.compact()
-        self.stats['agents'] = len(self.roles)
+        if len(self.steps) > MAX_STEPS:
+            raise ValueError(f'提取出的步骤超过 {MAX_STEPS} 步，请减少所选轮次并分批提取。')
+        self.stats['agents'] = len(self.agents)
         if not self.steps:
             self.add('lessons', '没有可提取的公开步骤，请补充具体操作和验收方法。')
         if not any(s['kind'] == 'deliver' and s['actor'] == '主代理' for s in self.steps):
@@ -470,7 +600,7 @@ class _Draft:
             self.add('checks', '先用一份新输入试做，核对字段、单位和输出格式是否匹配。')
         if not self.fields['goal']:
             self.add('goal', self.first)
-        fields = {key: self.clip('\n'.join(items), 3000) for key, items in self.fields.items()}
+        fields = {key: self.field(key) for key in self.fields}
         goal = fields['goal'].partition('\n')[0]
         subject = goal or '待补充工作目标'
         topics = [(slug, tag) for slug, tag, rule in _TOPICS
@@ -482,28 +612,22 @@ class _Draft:
             title = self.clip(topic + ' · ' + title, 80)
         context = title.replace('<', '小于').replace('>', '大于')
         description = f'适用于需要{context}的任务。根据当前材料核对约束、实施步骤和交付要求。' if goal else '使用前需补充适用场景和工作目标。'
-        if len(self.steps) > 60:
-            self.stats['trimmed'] = True
-            # Reserve both ends of each selected turn before sampling its middle.
-            first, last = {}, {}
-            for i, step in enumerate(self.steps):
-                first.setdefault(step['source'], i)
-                last[step['source']] = i
-            ends = set(first.values()) | set(last.values())
-            if len(ends) > 60:
-                ends = {0, len(self.steps)-1}
-            middle = [i for i in range(len(self.steps)) if i not in ends]
-            n = 60 - len(ends)
-            ends.update(middle[(2*i+1)*len(middle)//(2*n)] for i in range(n))
-            self.steps = [self.steps[i] for i in sorted(ends)]
         draft = dict(title=title, description=description, **fields, tags=tags,
                      mode=self.mode, steps=self.steps)
         fingerprint = hashlib.sha256(json.dumps(draft, sort_keys=True).encode()).hexdigest()[:10]
         return dict(draft, slug=f'{slug}-{fingerprint}', stats=self.stats)
 
 
+def public_summary(detail, text, limit=320):
+    """Redact a source excerpt with the same run and agent labels as a step."""
+    if limit <= 0:
+        return ''
+    draft = _Draft([detail], 'faithful')
+    return draft.clip(draft.clean(text), limit)
+
+
 def extract(details, mode='faithful'):
-    """Extract one draft from a chronological sequence of turns in one thread."""
+    """Extract one draft in supplied turn order, including across sessions."""
     if mode not in ('faithful', 'optimized', 'transfer'):
         raise ValueError('未知的复刻模式。')
     draft = _Draft(details, mode)

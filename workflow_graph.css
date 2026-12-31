@@ -1,0 +1,62 @@
+/* The paper clips transformed overflow so zooming out also shortens the scroll area. */
+.wgShell,.wgEmpty{height:100%;min-width:0;overflow:hidden;border:1px solid #274059;border-radius:13px;background:#091728;color:var(--ink2)}
+.wgEmpty{display:grid;place-items:center;color:var(--hint);font-size:13px}
+.wgShell{display:flex;flex-direction:column;container-type:inline-size}
+.wgShell svg:not(.wgLinks){display:block;flex:none;width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
+.wgBar,.wgBar button,.wgTop,.wgPhase,.wgGrip{display:flex;align-items:center}
+.wgBar{flex:none;min-height:46px;background:#0f2034;border-bottom:1px solid #233e55;gap:4px;padding:6px 10px;font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.wgBar button{height:31px;min-width:31px;justify-content:center;border:1px solid #2a425b;background:#14283e;color:#c6d9ed;border-radius:7px}
+.wgBar button:not(:disabled):hover{background:var(--tint);border-color:#366a75;color:var(--mint)}
+.wgBar button:disabled{opacity:.45}
+.wgBar [data-wg=reset]{min-width:52px;font:600 12px Consolas,monospace}
+.wgBar [data-wg=locate]{margin-left:6px;color:var(--mint)}
+.wgBar .wgJump,#studio .wgBar input.wgJump{width:46px;height:31px;padding:0 3px;border:1px solid #2d455e;border-radius:7px;background:#081727;color:var(--ink);text-align:center;font:600 13px Consolas,monospace}
+.wgCount{margin:0 5px 0 2px;color:var(--hint)}
+.wgHelp{margin:auto;min-width:0;color:var(--hint);overflow:hidden;text-overflow:ellipsis}
+.wgDense{background:#163244;padding:5px 10px;text-align:center;font-size:12px;color:#b7eee7}
+.wgView{position:relative;flex:1;min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:#385b79 transparent;scrollbar-gutter:stable;overscroll-behavior-x:contain;isolation:isolate;background:radial-gradient(circle,#76a3c62c .8px,transparent 1px) 0 0/18px 18px,radial-gradient(ellipse at 50% 14%,#14435855,transparent 77%)}
+.wgPaper{position:relative;margin-inline:auto;overflow:hidden}
+.wgSheet{position:absolute;inset:0 auto auto 0;transform-origin:top left;user-select:none}
+.wgLinks{display:block;position:absolute;inset:0;pointer-events:none;fill:none;stroke:#496882;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.wgLinks .wgIn{stroke:#87bfff;stroke-width:2.25}
+.wgLinks .wgOut{stroke:var(--mint);stroke-width:2.25}
+.wgLinks .wgDashed{stroke-dasharray:4 5;opacity:.75}
+
+.wgNode{--phase:#82c8ff;position:absolute;display:flex;flex-direction:column;gap:5px;justify-content:flex-start;align-items:stretch;padding:9px 5px 9px 13px;line-height:1.4;text-align:left;border:1px solid #33516c;border-radius:12px;background:linear-gradient(120deg,#142b42,#0f2035);box-shadow:0 4px 11px #040e1b70;color:var(--ink);cursor:grab}
+.wgNode.wg-plan{--phase:#b3a6ff}
+.wgNode.wg-delegate{--phase:#ffbe87}
+.wgNode.wg-verify{--phase:#7be8bc}
+.wgNode.wg-deliver{--phase:#f2a5c6}
+.wgNode.wgIn{border-color:#5987bc}
+.wgNode.wgOut{border-color:#3e928d}
+.wgNode.wgExcluded{--phase:var(--hint);background:#0e1c2d;color:#92a8bd;border-style:dashed}
+.wgNode:hover{color:#efffff;border-color:#77b6c9;background:#152e45}
+.wgNode[aria-pressed=true]{border-color:var(--mint);background:linear-gradient(115deg,#123c44,#10293c);color:#effffc;box-shadow:0 0 0 3px #56dccb24,0 6px 18px #030e1f80}
+.wgNode:focus-visible{outline-offset:4px}
+.wgTop{height:21px;flex:none;gap:9px;font-size:12px;white-space:nowrap}
+.wgIndex{flex:none;font:600 13px/21px Consolas,monospace;color:#bbd3ec}
+.wgNode[aria-pressed=true] .wgIndex{color:var(--mint)}
+.wgPhase{gap:4px;font-weight:600;color:var(--phase)}
+.wgShell .wgPhase svg:not(.wgLinks){width:15px;height:15px}
+.wgActor{min-width:0;text-overflow:ellipsis;overflow:hidden;color:#a3bad0;border-left:1px solid #3b536a;padding-left:9px}
+.wgNarrow .wgTop{gap:5px}
+.wgNarrow .wgActor{padding-left:5px}
+.wgOff{color:#b5c3d1;font-size:11px}
+.wgGrip{margin:-7px 0 -7px auto;width:29px;height:34px;flex:none;justify-content:center;touch-action:none;color:#819cb7}
+.wgShell .wgGrip svg:not(.wgLinks){width:19px;height:19px;stroke-width:3.2}
+.wgGrip:hover{color:var(--mint)}
+.wgTitle{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;font-weight:570;line-height:20px;font-size:14px;margin:auto 8px auto 0}
+.wgMoving,.wgMoving *{cursor:grabbing}
+.wgNode.wgDragging{opacity:.58;border-style:dashed}
+.wgNode.wgTarget{color:#fff8ee;background:#3b302c;border-color:#ffca89;box-shadow:0 0 0 3px #ffca8938}
+@container (max-width:465px){
+ .wgHelp{visibility:hidden;width:0}
+ .wgBar{padding-inline:6px;gap:3px}
+ .wgBar [data-wg=locate]{margin-left:2px}
+}
+@container (max-width:345px){
+ .wgBar button{min-width:28px}
+ .wgBar [data-wg=reset]{min-width:43px}
+ .wgBar .wgJump,#studio .wgBar input.wgJump{width:38px}
+}
+@container (max-width:304px){.wgCount{display:none}}

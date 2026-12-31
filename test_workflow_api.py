@@ -82,7 +82,7 @@ class WorkflowAPITests(unittest.TestCase):
         self.request('list', status=404, method='GET')
         self.request('unsupported', status=400)
         self.request('save', {'draft': {}}, 400, headers={'Content-Type': 'text/plain'})
-        self.request('save', b'{}', 400, headers={'Content-Length': str(2 * 1024 * 1024 + 1)})
+        self.request('save', b'{}', 400, headers={'Content-Length': str(board.workflow_api.MAX_BODY + 1)})
         for body in (b'', b'[]', b'{', b'{"draft":{"x":NaN}}', b'{"draft":"\\ud800"}', b'\xff'):
             self.request('save', body, 400)
         self.assertFalse(self.library.parent.exists())

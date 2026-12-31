@@ -1982,6 +1982,509 @@ for(const btn of flowFiles.querySelectorAll('[data-format]')){
  btn.insertAdjacentHTML('beforeend',ico('save'));
  btn.onclick=()=>saveFlowFile(btn.dataset.format);
 }
+// The array order determines the printed step numbers. Only dependencies set the depth.
+const WorkflowGraph=(()=>{
+ const states=new WeakMap();
+ const H=86,GAP=42,SPACE=24;
+ const phases=new Map([
+  ['plan',['规划','M6 5h12v15H6z M9 3h6v4H9z M9 11h6 M9 15h4']],
+  ['work',['执行','M8 4 3 12l5 8 M16 4l5 8-5 8 M14 6l-4 12']],
+  ['delegate',['分工','M9 3h6v6H9z M12 9v3 M5 15v-3h14v3 M2 15h6v6H2z M16 15h6v6h-6z']],
+  ['verify',['验证','M12 2 4 5v6q0 6 8 11 8-5 8-11V5z M8.5 11l2.5 2.5 5-5']],
+  ['deliver',['交付','M5 21V4q3-2 7 0t7 0v10q-3 2-7 0t-7 0']]
+ ]);
+ const icon=d=>'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+d+'"/></svg>';
+ const number=i=>String(i+1).padStart(2,'0');
+ function layout(steps,available){
+  const nodes=steps.map((step,i)=>({step,i,parents:[],children:[],depth:0}));
+  const byId=new Map(nodes.map(n=>[n.step.id,n]));
+  let edges=0;
+  for(const n of nodes){
+   for(const id of new Set(n.step.depends||[])){
+    const parent=byId.get(id);
+    if(!parent||parent===n)continue;
+    parent.children.push(n);n.parents.push(parent);edges++;
+   }
+   n.pending=n.parents.length;
+  }
+  // Kahn's algorithm also handles reversed input and chains longer than the call stack.
+  const ready=nodes.filter(n=>!n.pending),levels=[];
+  for(let i=0;i<ready.length;i++){
+   const n=ready[i];
+   for(const child of n.children){
+    child.depth=Math.max(child.depth,n.depth+1);
+    if(!--child.pending)ready.push(child);
+   }
+  }
+  for(const n of nodes)(levels[n.depth]??=[]).push(n);
+  const pad=available<280?18:available<380?24:36;
+  const cols=Math.max(1,Math.min(3,Math.floor((available-2*pad+SPACE)/(216+SPACE))));
+  const width=Math.max(196+2*pad,Math.min(available,3*290+2*SPACE+2*pad));
+  let row=0;
+  for(const level of levels){
+   // Wrap a wide rank before the next rank. Keep the gutters free for long edges.
+   for(let start=0;start<level.length;start+=cols){
+    const line=level.slice(start,start+cols),count=line.length;
+    const w=Math.floor(Math.min(count===1?344:290,(width-2*pad-(count-1)*SPACE)/count));
+    const left=Math.floor((width-count*w-(count-1)*SPACE)/2);
+    for(const [i,n] of line.entries()){
+     n.x=left+i*(w+SPACE);n.y=22+row*(H+GAP);n.w=w;n.h=H;n.row=row;
+    }
+    row++;
+   }
+  }
+  return {nodes,byId,width,height:44+row*(H+GAP)-GAP,pad,dense:edges>3*nodes.length+48};
+ }
+
+ function wire(graph,a,b){
+  const x=a.x+Math.floor(a.w/2),y=a.y+H,u=b.x+Math.floor(b.w/2),v=b.y-4;
+  let line='M'+x+' '+y;
+  if(b.row===a.row+1){
+   const t=y+GAP/2;
+   line+=x===u?'V'+v:'C'+x+' '+(t+9)+' '+u+' '+(t-9)+' '+u+' '+v;
+  }else{
+   // Cross intermediate ranks outside the cards, turning only in the row gaps.
+   const side=Math.abs(x+u-graph.width)<3?a.i%2===0:x+u<graph.width;
+   const lane=9+a.i%3*Math.floor((graph.pad-15)/2);
+   const edge=side?lane:graph.width-lane,r=side?-7:7;
+   const top=y+14,bottom=v-13;
+   line+='V'+(top-7)+'q0 7 '+r+' 7H'+(edge-r)+'q'+r+' 0 '+r+' 7V'+(bottom-7)
+        +'q0 7 '+(-r)+' 7H'+(u+r)+'q'+(-r)+' 0 '+(-r)+' 7V'+v;
+  }
+  return line+'m-4 -5 4 5 4 -5';
+ }
+ function link(graph,a,b,dir=''){
+  return '<path class="'+dir+(a.step.selected===false||b.step.selected===false?' wgDashed':'')+
+    '" d="'+wire(graph,a,b)+'"/>';
+ }
+ function card(n){
+  const s=n.step,kind=phases.has(s.kind)?s.kind:'work',[phase,path]=phases.get(kind);
+  const excluded=s.selected===false,title=s.title?.trim()||'未命名步骤',actor=s.actor||'未分配';
+  const label=['第 '+(n.i+1)+' 步',phase,actor,title,excluded?'未勾选':'',
+   s.source?'第 '+s.source+' 轮':'',...(s.tools||[])].filter(Boolean).join(' · ');
+  return '<button type="button" data-node-id="'+esc(s.id)+'" class="wgNode wg-'+kind+
+   (excluded?' wgExcluded':'')+(n.w<244?' wgNarrow':'')+'" aria-pressed="false" aria-label="'+esc(label)+'" title="'+esc(label)+
+   '" style="left:'+n.x+'px;top:'+n.y+'px;width:'+n.w+'px;height:'+n.h+'px">'+
+   '<span class="wgTop"><span class="wgIndex">'+number(n.i)+'</span>'+
+   '<span class="wgPhase">'+icon(path)+phase+'</span><span class="wgActor">'+esc(actor)+'</span>'+
+   (excluded?'<span class="wgOff">未勾选</span>':'')+
+   '<span class="wgGrip" title="拖到另一节点调整顺序">'+icon('M9 6h.1 M15 6h.1 M9 12h.1 M15 12h.1 M9 18h.1 M15 18h.1')+'</span></span>'+
+   '<span class="wgTitle">'+esc(title)+'</span></button>';
+ }
+ function control(action,label,content){
+  return '<button type="button" data-wg="'+action+'" title="'+label+'" aria-label="'+label+'">'+content+'</button>';
+ }
+ function toolbar(count){
+  return '<div class="wgBar">'+
+   control('prev','上一步',icon('M15 5l-7 7 7 7'))+
+   '<input class="wgJump" inputmode="numeric" maxlength="4" aria-label="定位步骤序号" title="输入序号后按回车键定位">'+
+   '<span class="wgCount">/ '+count+'</span>'+control('next','下一步',icon('M9 5l7 7-7 7'))+
+   '<span class="wgHelp" title="选中节点后可用方向键切换，Alt 加方向键调整顺序">拖动节点调整顺序</span>'+
+   control('minus','缩小',icon('M5 12h14'))+control('reset','恢复原始大小','100%')+
+   control('plus','放大',icon('M12 5v14 M5 12h14'))+
+   control('locate','定位当前步骤',icon('M12 2v4m0 12v4M2 12h4m12 0h4 M4 12a8 8 0 1 1 16 0 8 8 0 1 1-16 0 M10 12a2 2 0 1 1 4 0 2 2 0 1 1-4 0'))+'</div>';
+ }
+ function size(s){
+  const {graph,zoom}=s;
+  s.paper.style.width=Math.ceil(graph.width*zoom)+'px';
+  s.paper.style.height=Math.ceil(graph.height*zoom)+'px';
+  s.sheet.style.transform='scale('+zoom+')';
+  s.controls.reset.textContent=Math.round(zoom*100)+'%';
+  s.controls.minus.disabled=zoom<=.5;
+  s.controls.plus.disabled=zoom>=1.75;
+ }
+ function reveal(s,center=false){
+  const {current:n,view,paper,zoom}=s;
+  if(!n)return;
+  const x=paper.offsetLeft+n.x*zoom,y=paper.offsetTop+n.y*zoom;
+  if(center||x<view.scrollLeft+6||x+n.w*zoom>view.scrollLeft+view.clientWidth-6)
+   view.scrollLeft=x+(n.w*zoom-view.clientWidth)/2;
+  if(center||y<view.scrollTop+6||y+H*zoom>view.scrollTop+view.clientHeight-6)
+   view.scrollTop=y+(H*zoom-view.clientHeight)/2;
+ }
+ function focus(host,selectedId){
+  const s=states.get(host);
+  if(!s)return;
+  const {graph,controls}=s,n=graph.byId.get(selectedId)||graph.nodes[0];
+  if(s.current){
+   s.current.el.setAttribute('aria-pressed','false');
+   s.current.el.tabIndex=-1;
+   for(const p of s.current.parents)p.el.classList.remove('wgIn');
+   for(const c of s.current.children)c.el.classList.remove('wgOut');
+  }
+  s.current=n;n.el.setAttribute('aria-pressed','true');n.el.tabIndex=0;
+  for(const p of n.parents)p.el.classList.add('wgIn');
+  for(const c of n.children)c.el.classList.add('wgOut');
+  s.active.innerHTML=n.parents.map(a=>link(graph,a,n,'wgIn')).join('')+
+    n.children.map(b=>link(graph,n,b,'wgOut')).join('');
+  s.jump.value=n.i+1;controls.prev.disabled=!n.i;controls.next.disabled=n.i===graph.nodes.length-1;
+  reveal(s);
+ }
+ function draw(s,id,position){
+  s.measured=s.view.clientWidth;
+  const g=s.graph=layout(s.steps,s.measured),lines=[];
+  if(!g.dense)for(const n of g.nodes)for(const p of n.parents)lines.push(link(g,p,n));
+  s.current=null;
+  s.sheet.style.width=g.width+'px';s.sheet.style.height=g.height+'px';
+  s.sheet.innerHTML='<svg class="wgLinks" width="'+g.width+'" height="'+g.height+'" aria-hidden="true">'+
+   lines.join('')+'<g></g></svg>'+g.nodes.map(card).join('');
+  s.active=s.sheet.querySelector('g');
+  for(const [i,el] of s.sheet.querySelectorAll('.wgNode').entries()){
+   g.nodes[i].el=el;el.tabIndex=-1;
+  }
+  s.shell.querySelector('.wgDense').hidden=!g.dense;
+  size(s);
+  if(position)s.view.scrollTo(position.x,position.y);
+  focus(s.host,id);
+ }
+
+ function bindControls(s,onPick,onMove){
+  const choose=i=>{
+   const n=s.graph.nodes[i];
+   if(n)onPick(n.step.id);
+  };
+  s.jump.addEventListener('focus',()=>s.jump.select());
+  s.jump.addEventListener('blur',()=>{s.jump.value=s.current.i+1});
+  s.jump.addEventListener('keydown',e=>{
+   if(e.key==='Enter'){
+    e.preventDefault();
+    const i=Number(s.jump.value)-1;
+    s.jump.blur();choose(i);
+   }else if(e.key==='Escape')s.jump.blur();
+  });
+  s.shell.addEventListener('click',e=>{
+   const el=e.target.closest('button');
+   if(!el)return;
+   if(el.dataset.nodeId){
+    if(!e.detail||!s.moved)onPick(el.dataset.nodeId);
+    return;
+   }
+   const cmd=el.dataset.wg;
+   if(cmd==='prev'||cmd==='next')return choose(s.current.i+(cmd==='prev'?-1:1));
+   if(cmd!=='locate'){
+    s.zoom=cmd==='reset'?1:s.zoom+(cmd==='minus'?-.25:.25);
+    size(s);
+   }
+   reveal(s,true);
+  });
+  s.sheet.addEventListener('keydown',e=>{
+   const n=s.graph.byId.get(e.target.dataset.nodeId);
+   if(!n)return;
+   const dir={ArrowUp:-1,ArrowLeft:-1,ArrowDown:1,ArrowRight:1}[e.key];
+   if(!dir)return;
+   e.preventDefault();
+   const target=s.graph.nodes[n.i+dir];
+   if(!target)return;
+   if(e.altKey)onMove(n.step.id,target.step.id);
+   else choose(target.i);
+   states.get(s.host)?.current.el.focus({preventScroll:true});
+  });
+ }
+ function bindDrag(s,onMove){
+  const {sheet,view}=s;
+  let drag,frame;
+  function mark(target){
+   if(target===drag.target)return;
+   drag.target?.classList.remove('wgTarget');
+   drag.target=target;target?.classList.add('wgTarget');
+  }
+  function track(){
+   if(!sheet.isConnected||!sheet.contains(drag.el))return;
+   const {x,y,el}=drag,r=view.getBoundingClientRect();
+   const target=document.elementFromPoint(x,y)?.closest('.wgNode');
+   mark(target&&target!==el&&sheet.contains(target)?target:null);
+   if(x<r.left||x>r.right||y<r.top||y>r.bottom)return;
+   const dx=x<r.left+24?-10:x>r.right-24?10:0;
+   const dy=y<r.top+30?-12:y>r.bottom-30?12:0;
+   if(dx||dy){
+    view.scrollBy(dx,dy);
+    frame=requestAnimationFrame(track);
+   }
+  }
+  sheet.addEventListener('pointerdown',e=>{
+   if(!e.isPrimary||e.button!==0)return;
+   const el=e.target.closest('.wgNode');
+   s.moved=false;
+   if(!el||e.pointerType==='touch'&&!e.target.closest('.wgGrip'))return;
+   drag={el,id:e.pointerId,x:e.clientX,y:e.clientY};
+   el.setPointerCapture(e.pointerId);
+  });
+  sheet.addEventListener('pointermove',e=>{
+   if(drag?.id!==e.pointerId)return;
+   if(!s.moved&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<6)return;
+   s.moved=true;drag.el.classList.add('wgDragging');sheet.classList.add('wgMoving');
+   drag.x=e.clientX;drag.y=e.clientY;
+   cancelAnimationFrame(frame);track();
+  });
+  function finish(e){
+   if(drag?.id!==e.pointerId)return;
+   cancelAnimationFrame(frame);
+   const {el,target}=drag;
+   mark(null);drag=null;
+   el.classList.remove('wgDragging');sheet.classList.remove('wgMoving');
+   if(e.type==='pointerup'&&target)onMove(el.dataset.nodeId,target.dataset.nodeId);
+  }
+  for(const event of ['pointerup','pointercancel','lostpointercapture'])sheet.addEventListener(event,finish);
+ }
+ function mount(host,steps,selectedId,onPick,onMove){
+  const prev=states.get(host);
+  const position=prev&&{x:prev.view.scrollLeft,y:prev.view.scrollTop};
+  prev?.observer.disconnect();
+  if(!steps.length){
+   states.delete(host);host.innerHTML='<div class="wgEmpty">添加步骤后即可查看依赖关系</div>';return;
+  }
+  host.innerHTML='<div class="wgShell">'+toolbar(steps.length)+
+   '<div class="wgDense" hidden>依赖较多，仅显示当前步骤的直接连线</div>'+
+   '<div class="wgView" role="region" aria-label="步骤依赖图，方向键切换步骤，Alt 加方向键调整顺序">'+
+   '<div class="wgPaper"><div class="wgSheet"></div></div></div></div>';
+  const get=q=>host.querySelector(q);
+  const s={host,steps,zoom:prev?.zoom||1,shell:get('.wgShell'),view:get('.wgView'),jump:get('.wgJump'),
+   sheet:get('.wgSheet'),paper:get('.wgPaper'),controls:{}};
+  for(const b of host.querySelectorAll('[data-wg]'))s.controls[b.dataset.wg]=b;
+  states.set(host,s);
+  bindControls(s,onPick,onMove);bindDrag(s,onMove);draw(s,selectedId,position);
+  s.observer=new ResizeObserver(()=>{
+   if(!s.view.clientWidth)return;
+   if(s.measured!==s.view.clientWidth)draw(s,s.current.step.id);
+   else reveal(s);
+  });
+  s.observer.observe(s.view);
+ }
+ if(typeof module!=='undefined'&&module.exports)module.exports={layout,wire};
+ return {mount,focus};
+})();
+// Local workflow transformations. Structural edits replace steps, leaving
+// their historical evidence intact. No graph operation executes a step.
+const WorkflowModel=(()=>{
+ const unique=xs=>[...new Set(xs)];
+ function valid(steps){
+  const next=new Map(steps.map(s=>[s.id,[]])),counts=new Map(),ready=[];
+  for(const s of steps){
+   counts.set(s.id,s.depends.length);
+   if(!s.depends.length)ready.push(s.id);
+   for(const p of s.depends){
+    if(!next.has(p))return false;
+    next.get(p).push(s.id);
+   }
+  }
+  for(let i=0;i<ready.length;i++)for(const k of next.get(ready[i])){
+   counts.set(k,counts.get(k)-1);if(!counts.get(k))ready.push(k);
+  }
+  return ready.length===steps.length;
+ }
+ function edit(steps,action,i,value){
+  let out=steps.slice(),current=out[i],active=current?.id;
+  const replace=(j,changes)=>out[j]={...out[j],...changes};
+  if(action==='add'||action==='insert'){
+   if(steps.length>=2000)throw Error('本流程已达 2,000 步，请拆分后再编辑。');
+   const taken=new Set(out.map(s=>s.id)),parents=new Set(out.flatMap(s=>s.depends));
+   let n=steps.length+1;while(taken.has('n'+n))n++;
+   active='n'+n;
+   const after=action==='insert'&&current;
+   if(after)out.forEach((s,j)=>{
+    if(s.depends.includes(current.id))replace(j,{depends:s.depends.map(p=>p===current.id?active:p)});
+   });
+   out.splice(after?i+1:out.length,0,{title:'',detail:'',actor:'手动添加',tools:[],source:1,kind:'work',selected:true,id:active,
+    depends:after?[current.id]:out.filter(s=>!parents.has(s.id)).map(s=>s.id),evidence:[]});
+  }else if(!current)throw Error('请选择工作步骤。');
+  else if(action==='remove'){
+   out.forEach((s,j)=>{
+    if(s.depends.includes(active))replace(j,{depends:unique(s.depends.flatMap(p=>p===active?current.depends:[p]))});
+   });
+   out.splice(i,1);active=out[i]?.id||out[i-1]?.id;
+  }else if(action==='move'||action==='up'||action==='down'){
+   const j=action==='move'?value:i+(action==='down'?1:-1);
+   if(!steps[j]||i===j)return null;
+   // Move the work and its evidence together. The destination inherits its
+   // slot's connections, a permutation of the same acyclic graph.
+   out.splice(i,1);out.splice(j,0,current);
+   const slots=new Map(steps.map((s,k)=>[s.id,out[k].id]));
+   out=out.map((s,k)=>({...s,depends:steps[k].depends.map(p=>slots.get(p))}));
+  }else if(action==='merge'){
+   const b=out[i+1];
+   if(!b)throw Error('没有可合并的下一步。');
+   if(current.selected!==b.selected)throw Error('请先让两步的勾选状态一致。');
+   const tools=unique(current.tools.concat(b.tools));
+   const evidence=unique([...(current.evidence||[]),...(b.evidence||[])].map(x=>JSON.stringify(x))).map(x=>JSON.parse(x));
+   const detail=[current.detail,b.title,b.detail].filter(Boolean).join('\n');
+   if(detail.length>1000||tools.length>12||evidence.length>12)throw Error('合并会丢失内容，请先缩短详情或保留独立节点。');
+   const depends=unique([...current.depends,...b.depends]).filter(p=>p!==active&&p!==b.id);
+   replace(i,{detail,depends,tools,evidence,source:current.actor==='手动添加'?b.source:current.source,
+    actor:current.actor===b.actor?current.actor:'合并步骤'});
+   out.splice(i+1,1);
+   out.forEach((s,j)=>{
+    if(s.depends.includes(b.id))replace(j,{depends:unique(s.depends.map(p=>p===b.id?active:p))});
+   });
+  }else if(action==='link')replace(i,{depends:unique(current.depends.concat(value))});
+  else if(action==='unlink')replace(i,{depends:current.depends.filter(p=>p!==value)});
+  else if(action==='independent')replace(i,{depends:[]});
+  else if(action==='parallel'){
+   if(!i)throw Error('首个步骤没有上一步。');
+   const prev=out[i-1],joins=unique([...prev.depends,...current.depends]).filter(p=>p!==prev.id&&p!==current.id);
+   replace(i-1,{depends:joins});replace(i,{depends:joins.slice()});
+   out.forEach((s,j)=>{
+    if(j!==i&&j!==i-1&&s.depends.some(p=>p===active||p===prev.id))replace(j,{depends:unique([...s.depends,prev.id,active])});
+   });
+  }else if(action==='chain')out=out.map((s,j)=>({...s,depends:j?[out[j-1].id]:[]}));
+  else throw Error('未知编辑操作。');
+  if(!valid(out))throw Error('此调整会形成循环依赖。请先解除冲突的连线。');
+  return {steps:out,active};
+ }
+ return {edit,valid};
+})();
+if(typeof module!=='undefined'&&module.exports)module.exports=WorkflowModel;
+
+const WorkflowEdit=(()=>{
+ function mount(host,draft,{api,notify,changed,renderSteps,openTurn,kinds,focusId}){
+  const node=q=>host.querySelector(q),steps=()=>draft.steps;
+  let id=steps().find(s=>s.id===focusId)?.id||steps()[0]?.id,tab='edit',seq=0;
+  const history=[],future=[];
+  const index=key=>steps().findIndex(s=>s.id===key);
+  const title=(s,i)=>pad(i+1)+' · '+(s.title||'未命名步骤');
+  const sourceLabel=n=>{
+   const src=draft.sources?.[n-1];
+   if(!src)return '原流程第 '+n+' 轮';
+   const num=draft.sources.slice(0,n).filter(s=>s.group===src.group).length;
+   return '对话 '+src.group+' · 所选第 '+num+' 轮';
+  };
+  const button=(act,txt,val='',off=false,cls='')=>'<button class="wbBtn '+cls+'" data-edit="'+act+'" data-val="'+esc(val)+'" '+(off?'disabled':'')+'>'+txt+'</button>';
+  host.innerHTML='<div class="weBar wbBetween"><div class="wbFlex"><h2>工作流画布</h2><span class="wbTag" id="weCounts"></span></div>'+
+   '<div class="wbFlex"><input type="search" id="weFind" aria-label="查找步骤" placeholder="查步骤、角色、工具"><span id="weFound"></span>'+button('search','查找')+
+   button('undo','↶ 撤销')+button('redo','↷ 重做')+'</div></div>'+
+   '<div class="weBody"><div class="weGraph"></div><div class="weInspect"><div class="weTabs">'+button('tab','编辑','edit')+button('tab','依赖','links')+button('tab','溯源','source')+'</div><div class="wePanel"></div></div></div>'+
+   '<div class="weNote wbBetween"><small>连线表示建议的前置关系。拖动换位时继承目标位置的连线，撤销仅针对结构修改。</small><div class="wbFlex">'+button('chain','全部改为串行','','','wbLink')+button('add','＋ 末尾添加','','','wbLink')+'</div></div>';
+  const graph=node('.weGraph'),pane=node('.wePanel');
+  function pick(key,where){
+   if(index(key)<0)return;
+   id=key;if(where)tab=where;
+   WorkflowGraph.focus(graph,id);panel();
+  }
+  let redraw;
+  function paint(){
+   clearTimeout(redraw);
+   node('#weCounts').textContent=steps().filter(s=>s.selected).length+' / '+steps().length+' 步';
+   node('[data-edit="undo"]').disabled=!history.length;node('[data-edit="redo"]').disabled=!future.length;
+   node('[data-edit="add"]').disabled=steps().length>=2000;
+   node('#weFound').textContent='';
+   WorkflowGraph.mount(graph,steps(),id,pick,(key,target)=>modify('move',index(key),index(target)));
+  }
+  function panel(){
+   ++seq;
+   for(const b of host.querySelectorAll('[data-edit=tab]'))b.setAttribute('aria-pressed',String(b.dataset.val===tab));
+   const i=index(id),s=steps()[i];
+   pane.scrollTop=0;
+   if(!s){pane.innerHTML='<p>没有可用的公开步骤，可以手动补充。</p>'+button('add','＋ 添加第一步');return}
+   const heading='<div class="wbBetween"><strong>步骤 '+pad(i+1)+'</strong><div class="wbFlex">'+button('pick','上一项',steps()[i-1]?.id,!i,'wbLink')+button('pick','下一项',steps()[i+1]?.id,!steps()[i+1],'wbLink')+'</div></div>';
+   let body;
+   if(tab==='edit'){
+    body='<div class="wbBetween"><label><input type="checkbox" data-edit-field="selected" '+(s.selected?'checked':'')+'> 纳入 Skill</label>'+
+     '<select aria-label="节点类型" data-edit-field="kind">'+Object.entries(kinds).map(([k,v])=>'<option value="'+k+'" '+(s.kind===k?'selected':'')+'>'+v+'</option>').join('')+'</select></div>'+
+     '<label>操作名称<input data-edit-field="title" maxlength="100" placeholder="填写具体动作" value="'+esc(s.title)+'"></label>'+
+     '<label>方法与预期结果<textarea data-edit-field="detail" maxlength="1000" rows="4">'+esc(s.detail)+'</textarea></label>'+
+     '<div class="wbFlex">'+[s.actor,...s.tools].filter(Boolean).map(x=>'<span class="wbTag">'+esc(x)+'</span>').join('')+'</div>'+
+     (s.actor==='手动添加'?'':button('tab',sourceLabel(s.source)+' · 查看证据 →','source',false,'wbLink'))+
+     '<div class="wbFlex">'+button('up','↑ 上移','',!i)+button('down','↓ 下移','',!steps()[i+1])+button('insert','后插一步','',steps().length>=2000)+button('merge','合并下一步','',!steps()[i+1])+button('remove','移除','',false,'wbDanger wbLink')+'</div>';
+   }else if(tab==='links'){
+    const related=(s,remove)=>'<div class="weRelated">'+button('pick',esc(title(s,index(s.id))),s.id,false,'wbLink')+(remove?button('unlink','断开',s.id,false,'wbMini'):'')+'</div>';
+    const next=steps().filter(n=>n.depends.includes(id));
+    body='<b>'+esc(s.title)+'</b><h3>前置步骤 · '+s.depends.length+'</h3>'+
+     (s.depends.map(p=>related(steps()[index(p)],true)).join('')||'<small>无前置要求，可独立开始。</small>')+
+     '<div class="weLink"><select aria-label="选择前置步骤" id="weParent"><option value="">选择前置步骤</option>'+steps().map((p,j)=>p.id===id||s.depends.includes(p.id)?'':'<option value="'+esc(p.id)+'">'+esc(title(p,j).slice(0,65))+'</option>').join('')+'</select>'+button('link','连接')+'</div>'+
+     '<div class="wbFlex">'+button('independent','清除前置','',!s.depends.length)+button('parallel','与上一步并行','',!i)+'</div>'+
+     '<small>并行后两步共用前置和后续节点。生成 Skill 时按依赖排序，跳过未勾选的步骤并接续上游。</small>'+
+     '<h3>后续步骤 · '+next.length+'</h3>'+next.map(n=>related(n,false)).join('');
+   }else{
+    const kinds={task:'任务分派',question:'提问',tool:'工具',progress:'公开进展',result:'公开答复'};
+    const flags={failed:'失败',done:'完成',live:'运行中',stopped:'已停止',unknown:'未知'};
+    const evidence=s.evidence||[];
+    const origins=[...new Set([s.source,...evidence.map(e=>e.source)])];
+    body='<b>'+esc(s.title)+'</b>'+(s.actor==='手动添加'?'<small>手动添加的步骤没有历史记录。</small>':origins.map(n=>{
+     const src=draft.sources?.[n-1];
+     if(!src)return '<small>旧版经验仅保留轮次序号，无法定位原对话。</small>';
+     return '<section class="weOrigin"><strong>'+sourceLabel(n)+'</strong><small>'+esc(stamp(src.at))+'</small><p>'+esc(src.question||'本轮无可见提问摘要')+'</p>'+button('origin','核对原轮次与用量',n,false,'wbLink')+'<div data-origin="'+n+'"></div></section>';
+    }).join(''))+
+     (evidence.length?'<h3>本机证据 · '+evidence.length+'</h3><small>摘录来自公开记录，仅保存在本机，不写入 Skill。</small>':'')+
+     evidence.map(e=>'<div class="weEvidence"><small>'+(e.at?clock(e.at)+' · ':'')+esc(kinds[e.kind]||'记录')+' '+esc(flags[e.status]||'')+(origins.length>1?' · '+sourceLabel(e.source):'')+'</small><div>'+esc(e.text||'未提供公开内容')+'</div></div>').join('');
+   }
+   pane.innerHTML=heading+body;
+  }
+  async function origin(n){
+   const current=seq,box=node('[data-origin="'+n+'"]');
+   box.textContent='正在核对本机记录…';
+   try{
+    const d=await api('origin',{ref:draft.sources[n-1].ref});if(current!==seq)return;
+    const text=[d.end>d.start?duration(d.end-d.start):'时长未知',d.tools+' 次工具',d.failed+' 次失败',
+     d.tokens==null?'未记录 Token':int(d.tokens)+' tokens'+(d.partial?'（部分）':'')];
+    box.innerHTML='<p>整轮合计 · '+esc(text.join(' · '))+'</p>'+
+     d.questions.map(q=>'<p>'+esc(q.text||'无可见正文')+'</p>').join('')+
+     (d.turn?button('open','在看板打开 ↗',d.turn,false,'wbLink'):'<small>早于实时看板轮次范围。</small>');
+   }catch(e){box.textContent=e.message}
+  }
+  function modify(action,i=index(id),value){
+   try{
+    if(action==='remove'&&(steps()[i].title||steps()[i].detail)&&!confirm('移除这一步并接续其前置步骤？'))return;
+    if(action==='chain'&&!confirm('按编号将全部节点改为单条串行流程？原有分支会被替换。'))return;
+    const snapshot={steps:steps().map(s=>({...s})),active:id};
+    let result;
+    if(action==='undo'||action==='redo'){
+     const undo=action==='undo';
+     result=(undo?history:future).pop();if(!result)return;
+     (undo?future:history).push(snapshot);
+     // Text and checkbox edits are independent of structural undo.
+     const current=new Map(steps().map(s=>[s.id,s]));
+     for(const s of result.steps){
+      const now=current.get(s.id);
+      if(now&&s.evidence===now.evidence)for(const k of ['title','kind','detail','selected'])s[k]=now[k];
+     }
+    }else{
+     result=WorkflowModel.edit(steps(),action,i,value);if(!result)return;
+     history.push(snapshot);if(history.length>20)history.shift();future.length=0;
+    }
+    draft.steps=result.steps;id=result.active;
+    if(action==='add'||action==='insert')tab='edit';
+    renderSteps(index(id));paint();panel();changed();
+    if(id)WorkflowGraph.focus(graph,id);
+    if(action==='insert')node('[data-edit-field=title]')?.focus({preventScroll:true});
+   }catch(e){notify(e.message)}
+  }
+  function search(){
+   const q=node('#weFind').value.trim().toLowerCase();
+   const matches=steps().filter(s=>[s.title,s.detail,s.actor,...s.tools].join(' ').toLowerCase().includes(q));
+   const next=(matches.findIndex(s=>s.id===id)+1)%matches.length;
+   node('#weFound').textContent=matches.length?(next+1)+' / '+matches.length:'无匹配';
+   if(matches.length)pick(matches[next].id);
+  }
+  host.onclick=e=>{
+   const b=e.target.closest('[data-edit]');if(!b)return;
+   const {edit:a,val:v}=b.dataset;
+   if(a==='tab'){tab=v;panel()}
+   else if(a==='pick')pick(v);
+   else if(a==='open')openTurn(v);
+   else if(a==='search')search();
+   else if(a==='origin')origin(+v);
+   else if(a==='link'){
+    const k=node('#weParent').value;if(!k)return notify('请先选择前置步骤');
+    modify(a,index(id),k);
+   }else modify(a,index(id),v);
+  };
+  node('#weFind').onkeydown=e=>{if(e.key==='Enter')search()};
+  pane.oninput=e=>{
+   const t=e.target,k=t.dataset.editField;if(!k)return;
+   const i=index(id);
+   steps()[i][k]=k==='selected'?t.checked:t.value;
+   const linked=document.querySelector('#wbSteps [data-index="'+i+'"] [data-part="'+k+'"]');
+   if(linked){if(k==='selected')linked.checked=t.checked;else linked.value=t.value}
+   if(k==='title'){
+    clearTimeout(redraw);redraw=setTimeout(()=>{if(host.isConnected)paint()},140);
+   }else if(k!=='detail')paint();
+   changed();
+  };
+  paint();panel();
+  if(focusId&&id)WorkflowGraph.focus(graph,id);
+  return {modify,active:()=>id,pick,reflect(i){id=steps()[i].id;paint();panel()}};
+ }
+ return {mount};
+})();
 // Keep drafts in this tab until an explicit save. The live board continues polling separately.
 ;(()=>{
  const root=$('#studio'),links=$('#studioLinks'),local=s=>root.querySelector(s);
@@ -1999,6 +2502,8 @@ for(const btn of flowFiles.querySelectorAll('[data-format]')){
  let screen='',draft=null,entry=null,dirty=false,epoch=0,seq=0,waiting=false;
  let items=[],starred=false,keyword='',scope='',sid='',offset=0,picks=new Set(),mode='faithful';
  let preview=null,previewTab='markdown',timeout,previewSeq=0;
+ let groups=new Map(),cross=false,canvas=null,focusedStep='',listOffset=0;
+ const pageSize=12;
  async function api(name,body={}){
   const r=await fetch('/api/workflow/'+name,{method:'POST',cache:'no-store',headers:{...sourceHeaders(),'Content-Type':'application/json'},body:JSON.stringify(body)});
   if(!r.ok){
@@ -2014,13 +2519,16 @@ for(const btn of flowFiles.querySelectorAll('[data-format]')){
  function close(){
   if(root.hidden||waiting)return;
   ++epoch;++seq;++previewSeq;clearTimeout(timeout);
+  if(canvas)focusedStep=canvas.active();
+  canvas=null;
   root.hidden=true;root.replaceChildren();screen='';
   document.body.classList.remove('studioMode');$('.layout').inert=false;
   links.querySelectorAll('button').forEach(n=>n.removeAttribute('aria-current'));
  }
  const resume=()=>draft?btn('resume',dirty?'继续草稿 •':'继续编辑','wbLink'):'';
  function frame(key,title,summary,body,actions=''){
-  screen=key;++epoch;++seq;++previewSeq;clearTimeout(timeout);
+  if(canvas)focusedStep=canvas.active();
+  canvas=null;screen=key;root.dataset.screen=key;++epoch;++seq;++previewSeq;clearTimeout(timeout);
   stopPlay();document.body.classList.remove('show');document.body.classList.add('studioMode');
   $('.layout').inert=true;root.hidden=false;
   links.querySelectorAll('button').forEach(n=>n.setAttribute('aria-current',String(n.dataset.studio===(key==='library'?'library':'start'))));
@@ -2034,9 +2542,32 @@ for(const btn of flowFiles.querySelectorAll('[data-format]')){
   local('#wbSessions').innerHTML=rows.map(r=>'<button data-studio="choose" data-id="'+esc(r.sid)+'" aria-pressed="'+(sid===r.sid)+'"><strong>'+esc(r.title)+'</strong><small>'+esc(r.project||'本机')+' · '+stamp(r.start)+'</small></button>').join('')||'<p class="wbEmpty">没有匹配的对话。请检查数据源或搜索词。</p>';
   local('#wbSessions [aria-pressed="true"]')?.scrollIntoView({block:'nearest'});
  }
+ const selectedGroups=()=>[...groups].filter(([,ids])=>ids.size).map(([sid,ids])=>({sid,turns:[...ids]}));
+ const totalPicked=()=>selectedGroups().reduce((total,g)=>total+g.turns.length,0);
  function count(){
-  local('#wbTotal').textContent=picks.size+' / 24 轮';
-  local('[data-studio="extract"]').disabled=!picks.size;
+  groups.set(sid,picks);
+  const total=totalPicked(),all=selectedGroups();
+  local('#wbTotal').textContent=total+' / 24 轮';
+  local('[data-studio="extract"]').disabled=!total;
+  const track=local('#wbGroups');track.hidden=!cross;
+  track.innerHTML='<h3>组合顺序 · '+all.length+' 个对话</h3><p>切换对话后继续勾选。按下方顺序拼接，同一对话内从早到晚排列。</p>'+
+   all.map((g,i)=>{
+    const title=snap?.runs.find(r=>r.sid===g.sid&&r.latest)?.title||'对话';
+    const action=(k,t,hint,off)=>btn(k,t,'wbMini','aria-label="'+hint+'对话 '+(i+1)+'" data-group="'+i+'" '+(off?'disabled':''));
+    return '<div class="wbGroup"><button data-studio="choose" data-id="'+esc(g.sid)+'" title="'+esc(title)+'"><em>'+pad(i+1)+'</em>'+esc(title)+'</button><small>'+g.turns.length+' 轮</small>'+action('earlier','↑','上移',!i)+action('later','↓','下移',i===all.length-1)+action('drop','×','移除',false)+'</div>';
+   }).join('');
+ }
+ function reorderGroups(action,i){
+  const all=selectedGroups().map(g=>[g.sid,groups.get(g.sid)]);
+  if(action==='drop'){
+   if(all[i][0]===sid){picks.clear();for(const t of root.querySelectorAll('[data-turn]'))t.checked=false}
+   all.splice(i,1);
+  }else{
+   const j=i+(action==='earlier'?-1:1);
+   if(!all[j])return;
+   [all[i],all[j]]=[all[j],all[i]];
+  }
+  groups=new Map(all);count();
  }
  async function turns(){
   const n=++seq;
@@ -2053,18 +2584,19 @@ for(const btn of flowFiles.querySelectorAll('[data-format]')){
  function start(){
   const current=snap?.detail?.run||snap?.runs?.find(r=>r.latest);
   sid=current?.sid||'';offset=0;scope='';picks=new Set(current?[current.tid]:[]);
+  groups=new Map();cross=false;
   const choices=Object.entries(modes).map(([v,[name,hint]],i)=>'<label class="wbMode"><input type="radio" name="wbMode" value="'+v+'" '+(mode===v?'checked':'')+'><span><b>'+name+'</b><small>'+hint+'</small></span></label>').join('');
-  frame('pick','工作复刻','选取历史对话中的工作记录，将它整理成可编辑的流程和 Skill。',
-   '<div class="wbPicker"><section class="wbPanel"><h2><em>01</em> 历史对话</h2><input id="wbSearch" type="search" aria-label="查找历史对话" placeholder="搜索对话或项目"><div id="wbSessions" class="wbList"></div></section>'+
+  frame('pick','工作复刻','选取历史记录，整理成可编辑的工作流。开启跨对话组合后可调整不同任务的拼接顺序。',
+   '<div class="wbPicker"><section class="wbPanel"><div class="wbBetween"><h2><em>01</em> 历史对话</h2>'+btn('cross','跨对话组合','','aria-pressed="false"')+'</div><input id="wbSearch" type="search" aria-label="查找历史对话" placeholder="搜索对话或项目"><div id="wbSessions" class="wbList"></div><div id="wbGroups" hidden></div></section>'+
    '<section class="wbPanel"><div class="wbBetween"><h2><em>02</em> 选择轮次</h2><b id="wbTotal"></b></div><div class="wbBetween wbTools">'+btn('all','全选本页','wbLink')+btn('clear','清空选择','wbLink')+'</div><div id="wbTurns" class="wbList"></div><div id="wbPager" class="wbBetween"></div></section>'+
-   '<section class="wbPanel"><h2><em>03</em> 复刻方式</h2>'+choices+btn('extract','提取工作流程 →','wbPrimary wbWide')+'<p>按时间顺序在本机提取。不会执行命令、上传对话或自动安装。</p></section></div>',btn('start','重新读取'));
+   '<section class="wbPanel"><h2><em>03</em> 复刻方式</h2>'+choices+btn('extract','提取工作流程 →','wbPrimary wbWide')+'<p>仅在本机提取。不会执行命令、上传对话或自动安装。</p></section></div>',btn('start','重新读取'));
   historyList();turns();
  }
  const discard=()=>!dirty||confirm('当前草稿尚未保存。放弃改动并打开另一份流程？');
  async function extract(){
   if(!discard())return;
-  const data=await api('extract',{sid,turns:[...picks],mode});
-  draft=data.draft;dirty=true;entry=null;previewTab='markdown';editor();
+  const data=await api('extract',cross?{groups:selectedGroups(),mode}:{sid,turns:[...picks],mode});
+  draft=data.draft;dirty=true;entry=null;previewTab='markdown';focusedStep='';listOffset=0;editor();
  }
  function libraryList(){
   const rows=items.filter(x=>(!starred||x.favorite)&&[x.title,x.slug,x.description,...x.tags].join(' ').toLowerCase().includes(keyword.toLowerCase()));
@@ -2081,7 +2613,7 @@ for(const btn of flowFiles.querySelectorAll('[data-format]')){
   const req={id:x.id,revision:x.revision};
   if(action==='open'){
    if(!discard())return;
-   const data=await api('get',req);entry=data;draft=data.draft;dirty=false;previewTab='markdown';editor();return;
+   const data=await api('get',req);entry=data;draft=data.draft;dirty=false;previewTab='markdown';focusedStep='';listOffset=0;editor();return;
   }
   if(action==='delete'){
    if(!confirm('确定删除「'+(x.title||'未命名经验')+'」？此操作无法撤销。已安装的 Skill 不受影响。'))return;
@@ -2095,39 +2627,50 @@ for(const btn of flowFiles.querySelectorAll('[data-format]')){
   await library();
  }
 
- function field(key,name,rows=0,max=3000){
+ function field(key,name,rows=0,max=24000){
   const v=esc(key==='tags'?draft.tags.join('，'):draft[key]),a=' data-field="'+key+'" maxlength="'+max+'"';
   return '<label class="wbField">'+name+(rows?'<textarea rows="'+rows+'"'+a+'>'+v+'</textarea>':'<input'+a+' value="'+v+'">')+'</label>';
  }
- function renderSteps(){
-  local('#wbSteps').innerHTML=draft.steps.map((s,i)=>{
-   const meta=[s.actor==='手动添加'?'手动添加':'选中第 '+s.source+' 轮 · '+s.actor,...s.tools];
+ function renderSteps(target){
+  if(target>=0)listOffset=Math.floor(target/pageSize)*pageSize;
+  const len=draft.steps.length;
+  listOffset=Math.max(0,Math.min(listOffset,(Math.ceil(len/pageSize)-1)*pageSize));
+  local('#wbListNav').innerHTML=len<=pageSize?'':btn('listPrev','前 12 步','wbLink',listOffset?'':'disabled')+
+   '<small>'+(listOffset+1)+' – '+Math.min(listOffset+pageSize,len)+' / '+len+'</small>'+btn('listNext','后 12 步','wbLink',listOffset+pageSize>=len?'disabled':'');
+  local('#wbSteps').innerHTML=draft.steps.slice(listOffset,listOffset+pageSize).map((s,k)=>{
+   const i=listOffset+k,src=draft.sources?.[s.source-1];
+   const meta=[s.actor==='手动添加'?'手动添加':(src?'对话 '+src.group+' · ':'')+'来源 '+s.source+' · '+s.actor,...s.tools];
    const arrow=(k,ico,txt,off)=>btn(k,ico,'wbMini','aria-label="'+txt+'步骤 '+(i+1)+'" '+(off?'disabled':''));
    return '<article class="wbStep" data-index="'+i+'"><div class="wbBetween"><div class="wbFlex"><label><input data-part="selected" type="checkbox" '+(s.selected?'checked':'')+'> '+pad(i+1)+'</label>'+
     '<select data-part="kind" aria-label="步骤类型">'+Object.entries(kinds).map(([k,v])=>'<option value="'+k+'" '+(k===s.kind?'selected':'')+'>'+v+'</option>').join('')+'</select></div>'+
     '<div class="wbFlex">'+arrow('up','↑','上移',i===0)+arrow('down','↓','下移',i===draft.steps.length-1)+arrow('remove','×','移除',false)+'</div></div>'+
-    '<input data-part="title" aria-label="步骤标题" maxlength="100" placeholder="填写具体动作" value="'+esc(s.title)+'"><textarea data-part="detail" aria-label="步骤详情" rows="2" maxlength="1000" placeholder="方法、条件和预期结果">'+esc(s.detail)+'</textarea><div class="wbFlex">'+meta.map(tag).join('')+'</div></article>';
+    '<input data-part="title" aria-label="步骤标题" maxlength="100" placeholder="填写具体动作" value="'+esc(s.title)+'"><textarea data-part="detail" aria-label="步骤详情" rows="2" maxlength="1000" placeholder="方法、条件和预期结果">'+esc(s.detail)+'</textarea><div class="wbFlex">'+meta.map(tag).join('')+btn('inspect','在图中查看 ↗','wbLink')+'</div></article>';
   }).join('')||'<p class="wbEmpty">未找到可用步骤。可以手动补充，或换一轮提取。</p>';
-  local('[data-studio="add"]').disabled=draft.steps.length>=60;
+  local('[data-studio="add"]').disabled=len>=2000;
  }
  function saveButtons(){
   local('#wbSave').innerHTML='<small>'+(dirty?'尚未保存':'已存入经验库')+'</small>'+(entry?btn('copyEntry','另存副本'):'')+btn('save',entry?'更新经验':'保存到经验库','wbPrimary');
  }
  function editor(){
   const s=draft.stats;
-  const stats=[modes[draft.mode][0],s.turns+' 轮',s.agents+' 个代理',s.tools+' 次工具调用',s.failures+' 次失败',s.answers+' 份答复'];
-  frame('edit','流程编辑','只保留适合下次使用的步骤。来源序号按所选轮次从早到晚排列。',
+  const threads=new Set(draft.sources?.map(x=>x.group)).size;
+  const stats=[modes[draft.mode][0],(threads?threads+' 个对话 · ':'')+s.turns+' 轮',s.agents+' 个代理',s.tools+' 次工具调用',s.failures+' 次失败',s.answers+' 份答复'];
+  frame('edit',esc(draft.title||'流程编辑'),'选择节点编辑步骤、调整依赖或核对来源。只有勾选的步骤会写入 Skill。',
    '<div class="wbFlex wbSummary">'+stats.map(tag).join('')+(s.partial?'<small>有未完成或不完整的记录</small>':'')+(s.trimmed?'<small>较长记录已精简，请核对遗漏</small>':'')+'</div>'+
+   '<section class="wbPanel" id="wbCanvas" aria-label="工作流编辑器"></section>'+
    '<div class="wbEditor"><div class="wbForms"><section class="wbPanel"><h2>任务定义</h2><div class="wbPair">'+field('title','标题',0,80)+field('slug','Skill 标识 · 小写英文、数字和短横线',0,63)+'</div>'+
    field('description','适用场景 · 何时使用这项技能',2,320)+field('goal','工作目标',3)+field('tags','经验标签 · 用逗号分隔，最多 10 个',0,410)+
    '<div class="wbPair">'+field('inputs','准备材料',3)+field('constraints','约束条件',3)+'</div></section>'+
-   '<section class="wbPanel"><div class="wbBetween"><h2>执行步骤</h2><span id="wbSelected"></span></div><p>取消勾选可保留原记录并从输出中排除该步。</p><div id="wbSteps"></div>'+btn('add','＋ 添加步骤','wbWide')+'</section>'+
+   '<section class="wbPanel"><div class="wbBetween"><h2>执行步骤</h2><span id="wbSelected"></span></div><p>编号对应画布节点。取消勾选可保留原记录并从输出中排除该步。</p><div class="wbBetween" id="wbListNav"></div><div id="wbSteps"></div>'+btn('add','＋ 添加步骤','wbWide')+'</section>'+
    '<section class="wbPanel"><h2>经验与验收</h2>'+field('lessons','遇到的问题与解决办法',4)+field('outputs','交付物',3)+field('checks','如何验证结果',4)+'</section></div>'+
    '<section class="wbPanel wbPreview" id="wbPreview"><div class="wbBetween"><div class="wbFlex">'+btn('md','SKILL.md')+btn('prompt','复用提示词')+'</div>'+btn('copyText','复制','wbLink','data-ready')+'</div>'+
    '<pre id="wbContent" tabindex="0"></pre><p id="wbCaution"></p>'+
    '<div class="wbFlex wbExports">'+btn('zip',ico('save')+'下载 ZIP','','data-ready')+btn('install','安装到本机','wbPrimary','data-ready')+'</div><small id="wbInstalled" role="status"></small></section></div>'+
-   '<div class="wbBetween wbFooter"><div class="wbFlex">'+btn('start','重选轮次','wbLink')+btn('definition','任务','wbLink')+btn('steps','步骤','wbLink')+btn('lessons','验收','wbLink')+btn('jump','预览','wbLink')+'</div><div id="wbSave" class="wbFlex"></div></div>');
+   '<div class="wbBetween wbFooter"><div class="wbFlex">'+btn('canvas','画布','wbLink')+btn('definition','任务','wbLink')+btn('steps','步骤','wbLink')+btn('lessons','验收','wbLink')+btn('jump','预览与导出','wbLink')+'</div><div id="wbSave" class="wbFlex"></div></div>',
+   btn('start','重选轮次')+btn('jump','预览与导出 ↗'));
   renderSteps();saveButtons();schedule();fitPreview();
+  canvas=WorkflowEdit.mount(local('#wbCanvas'),draft,{api,notify,changed,renderSteps,kinds,focusId:focusedStep,
+   openTurn(turn){close();openPage(turn,'','logs')}});
  }
  // Ensure the review and install controls fit both at the top and as the form scrolls.
  function fitPreview(){
@@ -2161,34 +2704,23 @@ for(const btn of flowFiles.querySelectorAll('[data-format]')){
  }
  function changed(){
   if(!dirty){dirty=true;saveButtons()}
+  local('.wbTitle h1').textContent=draft.title||'流程编辑';
   report();schedule();
  }
  async function save(copy){
   const req=entry&&!copy?{id:entry.id,revision:entry.revision}:{};
   entry=await api('save',{draft,...req});dirty=false;
   const changedFields=Object.keys(entry.draft).some(k=>JSON.stringify(entry.draft[k])!==JSON.stringify(draft[k]));
-  draft=entry.draft;
   if(changedFields){
-   const pos=root.scrollTop;editor();root.scrollTop=pos;
+   draft=entry.draft;const pos=root.scrollTop;editor();root.scrollTop=pos;
    notify('已保存并整理格式、过滤敏感内容，请核对保存结果');
   }else{saveButtons();notify(copy?'已另存为新经验':'已保存到本机经验库')}
  }
  function step(action,i){
-  const steps=draft.steps;
-  if(action==='add'){
-   i=steps.length;
-   steps.push({title:'',detail:'',actor:'手动添加',tools:[],source:1,kind:'work',selected:true});
-  }else if(action==='remove'){
-   if((steps[i].title||steps[i].detail)&&!confirm('移除这一步？也可以取消勾选来暂时排除它。'))return;
-   steps.splice(i,1);
-  }else{
-   const j=i+(action==='up'?-1:1);
-   if(!steps[j])return;
-   [steps[i],steps[j]]=[steps[j],steps[i]];i=j;
-  }
-  renderSteps();changed();
+  canvas.modify(action,i);
+  i=draft.steps.findIndex(s=>s.id===canvas.active());
   const node=local('[data-index="'+i+'"]');
-  if(action==='add')node.querySelector('[data-part="title"]').focus({preventScroll:true});
+  if(action==='add')node?.querySelector('[data-part="title"]').focus({preventScroll:true});
   if(action!=='remove')node?.scrollIntoView({block:'nearest'});
  }
  async function output(action){
@@ -2209,13 +2741,14 @@ for(const btn of flowFiles.querySelectorAll('[data-format]')){
   if(t.id==='wbFilter'){keyword=t.value;libraryList();return}
   if(t.name==='wbMode'){mode=t.value;return}
   if(t.dataset.turn){
-   if(t.checked&&picks.size>=24){t.checked=false;notify('一次最多提取 24 轮');return}
+   if(t.checked&&totalPicked()>=24){t.checked=false;notify('一次最多提取 24 轮');return}
    if(t.checked)picks.add(t.dataset.turn);else picks.delete(t.dataset.turn);count();return;
   }
   if(k){draft[k]=k==='tags'?t.value.split(/[,，、\n]/).map(x=>x.trim()).filter(Boolean):t.value;changed()}
   if(part){
-   draft.steps[+t.closest('[data-index]').dataset.index][part]=part==='selected'?t.checked:t.value;
-   changed();
+   const i=+t.closest('[data-index]').dataset.index;
+   draft.steps[i][part]=part==='selected'?t.checked:t.value;
+   canvas.reflect(i);changed();
   }
  });
  function act(action,b){
@@ -2224,12 +2757,25 @@ for(const btn of flowFiles.querySelectorAll('[data-format]')){
    case 'start':return start();
    case 'resume':return editor();
    case 'library':return library();
+   case 'cross':
+    if(cross&&selectedGroups().some(g=>g.sid!==sid)&&!confirm('关闭跨对话组合会清除其他对话的选择，继续吗？'))return;
+    cross=!cross;if(!cross)groups=new Map();b.setAttribute('aria-pressed',String(cross));return count();
+   case 'earlier':case 'later':case 'drop':return reorderGroups(action,+b.dataset.group);
    case 'choose':
-    if(sid!==b.dataset.id){sid=b.dataset.id;offset=0;picks=new Set([snap.runs.find(r=>r.latest&&r.sid===sid)?.tid].filter(Boolean))}
+    if(sid!==b.dataset.id){
+     sid=b.dataset.id;offset=0;
+     if(cross)picks=groups.get(sid)||new Set();
+     else{groups=new Map();picks=new Set([snap.runs.find(r=>r.latest&&r.sid===sid)?.tid].filter(Boolean))}
+    }
     historyList();return turns();
    case 'prev':case 'next':offset=Math.max(0,offset+(action==='next'?24:-24));return turns();
    case 'clear':case 'all':
-    picks.clear();for(const t of root.querySelectorAll('[data-turn]')){t.checked=action==='all';if(t.checked)picks.add(t.dataset.turn)}
+    if(action==='clear')picks.clear();
+    for(const t of root.querySelectorAll('[data-turn]')){
+     if(action==='all'&&(picks.has(t.dataset.turn)||totalPicked()<24))picks.add(t.dataset.turn);
+     t.checked=picks.has(t.dataset.turn);
+    }
+    if(action==='all'&&local('[data-turn]:not(:checked)'))notify('已达到 24 轮上限，部分轮次未选中');
     return count();
    case 'extract':return extract();
    case 'reset':case 'favorites':
@@ -2241,9 +2787,14 @@ for(const btn of flowFiles.querySelectorAll('[data-format]')){
    case 'up':case 'down':case 'remove':case 'add':return step(action,+b.closest('[data-index]')?.dataset.index);
    case 'md':case 'prompt':previewTab=action==='md'?'markdown':'prompt';showPreview();local('#wbContent').scrollTop=0;return;
    case 'zip':case 'copyText':case 'install':return output(action);
+   case 'inspect':canvas.pick(draft.steps[+b.closest('[data-index]').dataset.index].id,'source');
+   case 'canvas':return local('#wbCanvas').scrollIntoView({block:'start'});
+   case 'listPrev':case 'listNext':
+    listOffset+=action==='listPrev'?-pageSize:pageSize;renderSteps();
+    return local('#wbListNav').scrollIntoView({block:'start'});
    case 'definition':case 'steps':case 'lessons':
     return root.querySelectorAll('.wbForms>.wbPanel')[['definition','steps','lessons'].indexOf(action)].scrollIntoView({block:'start'});
-   case 'jump':return local('#wbPreview').scrollIntoView({block:'start'});
+   case 'jump':return local(matchMedia('(max-width:850px),(max-height:560px)').matches?'#wbPreview':'.wbEditor').scrollIntoView({block:'start'});
   }
  }
  document.addEventListener('click',async e=>{

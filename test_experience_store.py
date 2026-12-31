@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import experience_store
 from experience_store import Store
+import skill_package
 
 
 def draft(title='对照实验'):
@@ -99,6 +100,27 @@ db.save(dict(row['draft'], title='第二个进程'), row['id'], row['revision'])
             self.store.save(draft(), key, 2)
         self.assertEqual(self.store.list(), [])
 
+    def test_long_draft_preserves_links_and_local_evidence_only_in_detail(self):
+        data = draft()
+        data['steps'] = [dict(title=f'校验第{i}组', selected=i % 2 == 0) for i in range(2000)]
+        data['sources'] = [dict(ref='a' * 64, group=1, at=10, question='本地提问摘要')]
+        normalized = skill_package.normalize(data)
+        event = dict(source=1, at=20, kind='result', text='证' * 320, status='done')
+        for step in normalized['steps']:
+            step['evidence'] = [event] * 2
+        row = self.store.save(normalized)
+        self.assertEqual(row['steps'], 1000)
+        self.assertGreater(self.path.stat().st_size, 2 * 1024 * 1024)
+        self.assertEqual(Store(self.path).get(row['id'])['draft'], normalized)
+        cards = self.store.list()
+        self.assertNotIn('本地提问摘要', str(cards))
+        self.assertNotIn(event['text'], str(cards))
+        for step in normalized['steps']:
+            step['evidence'] = [event] * 12
+        with self.assertRaisesRegex(ValueError, '16 MiB'):
+            self.store.save(normalized, row['id'], row['revision'])
+        self.assertEqual(self.store.get(row['id']), row)
+
     def test_concurrent_first_writes_and_single_winner(self):
         barrier = threading.Barrier(6, timeout=10)
 
@@ -125,7 +147,7 @@ db.save(dict(row['draft'], title='第二个进程'), row['id'], row['revision'])
         for invalid in [None, {}, dict(draft(), title=1), dict(draft(), tags='x'),
                         dict(draft(), tags=[False]), dict(draft(), steps=[{'selected': 1}]),
                         dict(draft(), stats=float('nan')), dict(draft(), stats={'bad': object()}),
-                        dict(draft(), goal='x' * (2 * 1024 * 1024)), draft(chr(0xD800))]:
+                        dict(draft(), steps=[dict(selected=True)] * 2001), draft(chr(0xD800))]:
             with self.assertRaises(ValueError):
                 self.store.save(invalid)
         for key, revision in [('', False), ('', 1), (False, 0), ("' OR 1=1", 1),

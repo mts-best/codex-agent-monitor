@@ -58,7 +58,7 @@ class DraftTests(unittest.TestCase):
             None, [], {'mode': []}, {'mode': 'random'}, {'stats': None}, {'stats': {'turns': -1}},
             {'stats': {'partial': 'yes'}}, {'stats': {'tools': True}}, {'tags': 'x'}, {'tags': ['a'] * 11},
             {'title': '标' * 81}, {'description': '适' * 321}, {'inputs': '\ud800'}, {'goal': ['x']},
-            {'checks': '验' * 3001}, {'steps': [{}] * 61}, {'steps': [None]}, {'steps': 'x'},
+            {'checks': '验' * 24001}, {'steps': [{}] * 2001}, {'steps': [None]}, {'steps': 'x'},
         ]
         for step in ({'selected': 1}, {'kind': {}}, {'source': 0}, {'source': True}, {'title': '字' * 101},
                      {'detail': '字' * 1001}, {'actor': '字' * 81}, {'tools': ['x'] * 13}, {'tools': [7]}):
@@ -66,8 +66,127 @@ class DraftTests(unittest.TestCase):
         for i, draft in enumerate(invalid):
             with self.subTest(case=i), self.assertRaises(ValueError):
                 skills.normalize(draft)
-        skills.render(sample(slug='s' * 63, goal='验' * 3000, tags=[str(i) for i in range(10)],
-                             steps=[{'title': '步' * 100, 'detail': '骤' * 1000}] * 60))
+        skills.render(sample(slug='s' * 63, goal='验' * 24000, tags=[str(i) for i in range(10)],
+                             steps=[{'title': '步' * 100, 'detail': '骤' * 1000}]))
+
+    def test_legacy_ids_and_mixed_drafts_are_stable(self):
+        clean = skills.normalize(sample())
+        self.assertEqual(clean['sources'], [])
+        self.assertEqual([(s['id'], s['depends'], s['evidence']) for s in clean['steps']],
+                         [('n1', [], []), ('n2', ['n1'], []), ('n3', ['n2'], [])])
+        mixed = skills.normalize(dict(steps=[{}, {'id': 'n1'}, {'depends': []}, {'id': 'test-4'}]))
+        self.assertEqual([(s['id'], s['depends']) for s in mixed['steps']],
+                         [('n2', []), ('n1', ['n2']), ('n3', []), ('test-4', ['n3'])])
+        self.assertEqual(mixed, skills.normalize(mixed))
+
+    def test_full_length_chain_and_wide_join(self):
+        fields = {key: key + '项' * 4000 for key in ('goal', 'inputs', 'constraints', 'outputs', 'checks', 'lessons')}
+        d = sample(**fields, steps=[dict(title=f'记录批次{i}') for i in range(2000)])
+        clean, text, _ = skills.preview(d)
+        self.assertEqual(clean['steps'][-1]['depends'], ['n1999'])
+        self.assertIn('### 2000. 执行', text)
+        self.assertNotIn('可并行', text)
+        self.assertNotIn(' · 前置 ', text)
+        for value in fields.values():
+            self.assertIn(value, text)
+        for step in clean['steps']:
+            step['depends'] = []
+        clean['steps'][0]['depends'] = [s['id'] for s in clean['steps'][1:]]
+        text = skills.render(clean)
+        self.assertIn('### 2000. 执行 · 前置 1–1999', text)
+        self.assertIn('可并行', text)
+
+    def test_reject_invalid_graphs_even_for_unselected_steps(self):
+        invalid = [
+            [{'id': 'a'}, {'id': 'a'}],
+            [{'depends': 'n2'}], [{'depends': None}], [{'depends': [[]]}],
+            [{}, {'depends': ['n1', 'n1']}], [{'depends': ['missing'], 'selected': False}],
+            [{'depends': ['n1']}], [{'depends': ['n2']}, {'selected': False}],
+            [{'depends': ['n3']}, {}, {}, {'depends': []}],
+        ]
+        invalid += [[{'id': key}] for key in ('', 'A', None, [], 'a_b', 'a/b', 'a' * 65, 'sk-private-key')]
+        for steps in invalid:
+            with self.subTest(steps=steps), self.assertRaises(ValueError):
+                skills.normalize(dict(steps=steps))
+
+    def test_stable_topological_export_bridges_skipped_steps(self):
+        d = sample(steps=[
+            dict(title='最终核对', id='merge', kind='verify', depends=['hidden-join', 'right']),
+            dict(title='整理甲', id='left', depends=['hidden-1']),
+            dict(title='整理乙', id='right', depends=['root']),
+            dict(title='拆分任务', id='root', depends=[]),
+            dict(title='跳过甲', id='hidden-1', depends=['hidden-2'], selected=False),
+            dict(title='跳过乙', id='hidden-2', depends=['root'], selected=False),
+            dict(title='跳过汇总', id='hidden-join', depends=['left', 'right'], selected=False),
+            dict(title='独立核查', id='independent', depends=[]),
+        ])
+        clean, markdown, prompt = skills.preview(d)
+        self.assertEqual([s['id'] for s in clean['steps']], [s['id'] for s in d['steps']])
+        self.assertEqual((markdown, prompt), (skills.render(clean), skills.prompt(clean)))
+        for text in (markdown, prompt):
+            self.assertIn('可并行', text)
+            self.assertNotIn('跳过', text)
+            self.assertNotIn('hidden-', text)
+            self.assertIn('### 1. 执行\n\n> - 拆分任务', text)
+            self.assertIn('### 2. 执行 · 前置 1\n\n> - 整理甲', text)
+            self.assertIn('### 3. 执行 · 前置 1\n\n> - 整理乙', text)
+            self.assertIn('### 4. 验证 · 前置 2、3\n\n> - 最终核对', text)
+            self.assertIn('### 5. 执行\n\n> - 独立核查', text)
+
+    def test_source_and_evidence_schema(self):
+        source = dict(ref='a' * 64, group=24, at=123, question='问' * 320)
+        event = dict(source=1, at=0, kind='result', text='答' * 320, status='done')
+        clean = skills.normalize(dict(sources=[dict(source, ref=f'{i:064x}') for i in range(24)],
+                                      steps=[dict(evidence=[event] * 12)]))
+        self.assertEqual(len(clean['sources']), 24)
+        self.assertEqual(clean['steps'][0]['evidence'], [event] * 12)
+        bad_sources = [None, 'x', [None], [source] * 25]
+        bad_sources += [[dict(source, **{k: v})] for k, v in [
+            ('ref', 'A' * 64), ('ref', 'z' * 64), ('ref', 'a' * 63), ('ref', '../file'),
+            ('group', True), ('group', 0), ('group', 25), ('at', 1.1), ('question', '问' * 321)]]
+        bad_evidence = [None, 'x', [None], [event] * 13]
+        bad_evidence += [[dict(event, **{k: v})] for k, v in [
+            ('source', False), ('source', 0), ('at', -1), ('at', '123'), ('status', 'completed'),
+            ('status', []), ('kind', 'reasoning'), ('kind', {}), ('text', []), ('text', '答' * 321)]]
+        for i, sources in enumerate(bad_sources):
+            with self.subTest(sources=i), self.assertRaises(ValueError):
+                skills.normalize(dict(sources=sources))
+        for i, evidence in enumerate(bad_evidence):
+            with self.subTest(evidence=i), self.assertRaises(ValueError):
+                skills.normalize(dict(steps=[dict(evidence=evidence)]))
+
+    def test_repeated_evidence_scrubbed_once_per_request_with_separate_tool_filter(self):
+        question = dict(source=1, at=10, kind='question', text='请复核实验样本数量')
+        step = dict(title='核对数量', evidence=[question, dict(question, kind='tool')])
+        data = sample(steps=[step] * 200)
+        with patch.object(skills, 'scrub', wraps=skills.scrub) as scrub:
+            for _ in range(2):
+                clean, _, _ = skills.preview(data)
+                self.assertEqual([e['text'] for e in clean['steps'][-1]['evidence']], [question['text'], ''])
+        self.assertEqual(sum(c.args[0] == question['text'] for c in scrub.call_args_list), 2)
+
+    def test_scrub_local_evidence_and_never_package_it(self):
+        source = dict(ref='ab' * 32, group=1, at=12345678901,
+                      question='原始问题摘要\ntoken=PRIVATE_KEY', path='PRIVATE_PATH')
+        evidence = [dict(source=1, at=12345678902, kind=kind, text=text, status=status,
+                         command='PRIVATE_COMMAND', result='PRIVATE_OUTPUT') for kind, text, status in (
+            ('progress', '本地进度\nGet-Content PRIVATE_FILE', 'live'),
+            ('task', '本地任务 D:/PRIVATE_NAME/data', 'stopped'),
+            ('question', '邮箱 PRIVATE_MAIL', ''),
+            ('tool', 'Python', 'done'),
+            ('tool', 'unknown PRIVATE_ARGS', 'failed'),
+            ('result', '本地结果\n<analysis>PRIVATE_REASONING</analysis>', 'unknown'),
+        )]
+        d = sample(sources=[source], steps=[dict(id='my-step', title='检查数量', evidence=evidence)])
+        clean, markdown, prompt = skills.preview(d)
+        self.assertNotIn('PRIVATE_', str(clean['sources']) + str(clean['steps']))
+        for value in ('原始问题摘要', '本地进度', '本地任务', 'Python', '本地结果'):
+            self.assertIn(value, str(clean))
+        self.assertEqual(clean, skills.normalize(clean))
+        public = sample(steps=[dict(title='检查数量')])
+        self.assertEqual(markdown, skills.render(public))
+        self.assertEqual(prompt, skills.prompt(public))
+        self.assertEqual(skills.archive(d), skills.archive(public))
 
     def test_invalid_names_never_enter_paths(self):
         for slug in ('../x', '..', 'C:/temp', 'a\\b', 'x\x00', 'x\n', 'x:y', ' a', 'a ', '_abc', '名称',

@@ -12,7 +12,9 @@ import sys
 import time
 from contextlib import closing, contextmanager
 
+from workflow_extract import MAX_STEPS
 
+MAX_DRAFT_BYTES = 16 * 1024 * 1024
 _APP_ID = 0x43414D45  # CAME. Never initialize a DB with an unrelated schema.
 _SCHEMA = """CREATE TABLE experiences(
     id TEXT PRIMARY KEY, revision INTEGER, created INTEGER, updated INTEGER, favorite INTEGER,
@@ -71,15 +73,15 @@ def _prepare(draft):
                 [('title', 80), ('slug', 63), ('description', 320), ('mode', 40)]) or
             not isinstance(draft.get('tags'), list) or len(draft['tags']) > 10 or
             any(not isinstance(tag, str) or len(tag) > 40 for tag in draft['tags']) or
-            not isinstance(draft.get('steps'), list) or len(draft['steps']) > 60 or
+            not isinstance(draft.get('steps'), list) or len(draft['steps']) > MAX_STEPS or
             any(not isinstance(s, dict) or type(s.get('selected')) is not bool for s in draft['steps'])):
         raise ValueError('经验草稿格式有误，请检查标题、名称、描述、标签和步骤。')
     try:
         body = json.dumps(draft, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
-        if len(body.encode('utf-8')) > 2 * 1024 * 1024:
+        if len(body.encode('utf-8')) > MAX_DRAFT_BYTES:
             raise ValueError
     except (TypeError, ValueError, RecursionError, OverflowError):
-        raise ValueError('经验草稿包含无效内容或超过 2 MiB，请检查后重试。') from None
+        raise ValueError('经验草稿包含无效内容或超过 16 MiB，请检查后重试。') from None
     return (draft['title'], draft['slug'], draft['description'], json.dumps(draft['tags']),
             draft['mode'], sum(s['selected'] for s in draft['steps']), body)
 
